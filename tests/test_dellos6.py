@@ -1,6 +1,7 @@
 """The Dell N-Series backend (agent/dellos6.py) on a simulated N2048P (tests/dellos6_sim.py): what the switch ends up with counts."""
 import copy
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -148,6 +149,42 @@ class Dell6(unittest.TestCase):
         b.apply(config({5: {"@1": "exclude", "@3": "untagged"}, 50: {"name": b.read_config().ports[50].name}}))
         self.assertEqual(self.port("Gi1/0/5")["access"], 20)
         self.assertNotIn("interface Te1/0/2", self.sw.typed)
+
+    def without(self, text, *ports):
+        """UniFi's config from a model that does not have these ports."""
+        return "\n".join(x for x in text.split("\n") if not re.match(rf"switch\.(?:vlan\.\d+\.)?port\.(?:{'|'.join(map(str, ports))})\.", x))
+
+    def test_a_port_unifi_has_no_settings_for_is_left(self):
+        lag, b = {"opmode": "aggregate", "lag": "1"}, self.ready(DELLOS6_STP="1")
+        self.assertTrue(b.apply(self.trees({47: lag, 48: lag})))
+        self.port("Gi1/0/46")["lines"] += ["switchport voice vlan 10", "no lldp med", "spanning-tree portfast"]
+        self.sw.run["whole"].append("switchport voice vlan")
+        silent = (46, 47, 48)
+        was = copy.deepcopy([self.sw.run["ports"][p] for p in ("Gi1/0/46", "Gi1/0/47", "Gi1/0/48", "Po1")])
+        with tempfile.TemporaryDirectory() as self.dir:
+            b = self.backend(DELLOS6_STP="1")
+            self.assertTrue(b.apply(self.without(self.trees(), *silent)))
+            self.assertFalse(b.first.held)
+            b.block_client(self.A, True)
+            two = {**lag, "@1": "exclude", "@3": "untagged"}
+            self.assertTrue(b.apply(self.without(self.trees({3: two, 4: two, 6: {"stp.edge": "enabled", "stp.bpdu_guard": "enabled"}}), *silent)))
+        self.assertEqual([self.sw.run["ports"][p] for p in ("Gi1/0/46", "Gi1/0/47", "Gi1/0/48", "Po1")], was)
+        self.assertEqual([sorted(p for p in self.sw.run["ports"] if any(x.startswith(f"channel-group {g} ") for x in self.lines(p))) for g in (1, 2)], [["Gi1/0/47", "Gi1/0/48"], ["Gi1/0/3", "Gi1/0/4"]])
+        self.assertIn("UNIFI-BLOCKED", " ".join(self.lines("Gi1/0/6")))
+
+    def test_bpdu_guard_stays_off_for_an_edge_port_unifi_has_no_settings_for(self):
+        off, b = {1: {"stp.bpdu_guard": "disabled"}}, self.ready(DELLOS6_STP="1")
+        self.assertTrue(b.apply(self.trees(off)))
+        self.port("Gi1/0/46")["lines"].append("spanning-tree portfast")
+        with self.assertLogs("dragoman", "INFO") as logs:
+            self.assertTrue(b.apply(self.without(self.trees({6: {"stp.edge": "enabled", "stp.bpdu_guard": "enabled"}, **off}), 46)))
+        self.assertIn("it could shut ports [46]", "\n".join(logs.output))
+        self.assertIn("spanning-tree portfast", self.lines("Gi1/0/6"))
+
+    def test_a_new_vlan_that_a_trunk_lists_already(self):
+        b = self.ready()
+        self.port("Gi1/0/5").update(mode="trunk", allowed="1,10,30")
+        self.refused(b, config({5: {"@2": "tagged"}, 6: {"@1": "exclude", "@4": "untagged"}}, [*NETS, (30, "exclude")]), "already lists the new VLANs [30]")
 
     def test_a_new_vlan_and_a_trunk_that_carries_all(self):
         self.port("Gi1/0/17")["allowed"] = "all"

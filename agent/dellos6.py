@@ -554,6 +554,7 @@ class DellOs6Backend(CliWriteBackend):
             self.features -= STP
         self._keys, self._by_hand = {}, frozenset()         # every RADIUS key seen since the start; servers and login lines that are not the agent's
         self._channel = {}                  # {UniFi's aggregation: port-channel}
+        self._silent = frozenset()          # the ports UniFi has no settings for
         self._l3_by_hand = frozenset()      # what is routed, and is not the agent's
         self._ids, self._offered = frozenset(), False       # the VLANs of the switch, and whether hold_if_new() was asked
         self.blocklist = blocklist.Blocklist(state_dir)
@@ -645,14 +646,16 @@ class DellOs6Backend(CliWriteBackend):
         here = [i for i, p in enumerate(self.ports, start=1) if p in self._now and self._now[p].poe and f"switch.port.{i}.poe" in kv]
         modes, out, groups = backend.poe_modes(kv, here), {}, {}
         storm = portcfg.asked_storm(self._cfg, len(self.ports), RATE_MAX, notes) if "storm-control" in self.features else {}
+        named = {int(n) for n in re.findall(r"^\s*switch\.(?:vlan\.\d+\.)?port\.(\d+)\.", self._cfg or "", re.M)}
+        self._silent = frozenset(want.ports) - named if named else frozenset()      # portcfg.left_alone() gave these what the switch has
         for i, p in want.ports.items():
-            if p.lag:
+            if p.lag and i not in self._silent:
                 groups.setdefault(p.lag, []).append(self.ports[i - 1])
         channel = self._channel = plan.assign(groups, self._now)
         up = self._now.get(self.ports[self.uplink - 1]) if self.uplink else None
         for i, p in want.ports.items():
             s = self._now.get(self.ports[i - 1])
-            if s:
+            if s and i not in self._silent:
                 name = re.sub(r"[!|]", "", p.name or "")[:NAME_MAX].strip()
                 p = p._replace(name=name if name and (i, name) not in self._cut_names else portcfg.clean_name(s.name),
                                lag=int(channel[p.lag][2:]) if p.lag in channel else NO_CHANNEL + p.lag if p.lag else None,
@@ -698,8 +701,8 @@ class DellOs6Backend(CliWriteBackend):
                 out[i] = p
         edges = {i for i, p in out.items() if p.edge == "enabled"}
         guard = any(out[i].guard for i in edges) if edges else whole.guard
-        if guard and not whole.guard and self.uplink in edges:
-            notes.append("BPDU guard is NOT switched on: the uplink is an edge port, and it could shut it")
+        if guard and not whole.guard and (own := sorted(edges & {self.uplink, *self._silent})):
+            notes.append(f"BPDU guard is NOT switched on: it could shut ports {own}, edge ports that the agent leaves alone")
             guard = False
         if other := sorted(i for i, p in out.items() if i != self.uplink and p.guard != (guard and i in edges)):
             notes.append(f"BPDU guard is {'on' if guard else 'off'} for every edge port at once and for no other, whatever UniFi says of ports {other}")
@@ -817,8 +820,8 @@ class DellOs6Backend(CliWriteBackend):
         return {plan.L3 + x for x in dellos6_l3.asked(kv, self._l3_by_hand, vids, up.tagged if up else (), notes)}
 
     def _kept(self, wanted):
-        """The uplink, the protected ports, and what shares a port-channel with one of them."""
-        own = {i for i in {self.uplink, *self.protect} if i in wanted}
+        """The uplink, the protected ports, those UniFi has no settings for, and what shares a port-channel with one of them."""
+        own = {i for i in {self.uplink, *self.protect, *self._silent} if i in wanted}
         lags = {wanted[i].lag for i in own} - {None}
         return own | {i for i, p in wanted.items() if p.lag in lags}
 

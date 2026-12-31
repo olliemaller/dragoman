@@ -40,7 +40,8 @@ patched driver or extra packages ([`switch.md`](switch.md#which-features)).
 | Reset port counters | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Restart the switch | opt-in | opt-in | opt-in | opt-in | opt-in | opt-in | – | – |
 
-Catalyst is the 3850 and 3650, with IOS XE.
+Catalyst is the 3850 and 3650, with IOS XE. The Dell sets spanning tree, edge ports and BPDU guard only with `DELLOS6_STP=1`.
+
 ## Switches with a web page or SNMP
 
 | | SwOS | SwOS Lite | TP-Link | Zyxel | Horaco | RTLPlayground | Netgear NSDP | Older Catalysts | GS348T | Aruba 1930 |

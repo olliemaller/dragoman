@@ -27,6 +27,7 @@ If the login starts at the user level (the prompt ends in `>`), the agent types 
 
 [The setup command](setup.md) asks for what it needs and writes the files. By hand: the settings are in `examples/dellos6.env` and `docs/deploy.md`. An N2048P has 48 copper ports and two SFP+: UniFi ports 1 to 48 are `Gi1/0/1` to `Gi1/0/48`,
 49 and 50 are `Te1/0/1` and `Te1/0/2`. As a US-48-750W it is drawn with four cages, of which the last two stay empty.
+The setup command picks a UniFi model without PoE for it: for PoE, set `DEVICE_MODEL` and `DEVICE_MODEL_DISPLAY` as in the example.
 
 | Setting | What the agent does |
 |---|---|
