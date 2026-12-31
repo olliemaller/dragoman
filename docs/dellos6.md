@@ -124,7 +124,7 @@ until everything matches, the agent holds the config and sends nothing. What you
 
 The uplink keeps its speed, its storm control, its egress limit, its loop protection, its isolation and its link aggregation whatever UniFi says: set those on the switch.
 
-An access port that gets tagged VLANs becomes a trunk, with its VLANs set first. A trunk stays one. A port that goes back to UniFi's own name (`Port 5`) keeps its description. VLANs that UniFi does not know stay on the switch.
+An access port that gets tagged VLANs becomes a trunk, with its VLANs set first. A trunk stays one. A port that goes back to UniFi's own name (`Port 5`) keeps its description. So does one whose description has `|`, `!`, `"`, `?` or `\`, which the agent could not type back: change that on the switch first. VLANs that UniFi does not know stay on the switch.
 
 **Left to the switch, and not offered in UniFi**: MLD snooping and its querier, and what the
 table does not name. A port in general mode or in a port-channel without LACP is never changed, and
