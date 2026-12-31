@@ -48,7 +48,6 @@ MAX_RULES = 70                  # in the access lists together: the switch has r
 SERVICES = {"domain": "53", "echo": "7", "ftp": "21", "ftp-data": "20", "http": "80", "www": "80", "smtp": "25", "snmp": "161", "telnet": "23",
             "tftp": "69", "bgp": "179", "pop2": "109", "pop3": "110", "ntp": "123", "rip": "520", "time": "37", "who": "513"}
 STP = frozenset({"stp", "stp-auto-edge", "stp-bpdu-guard"})      # DELLOS6_STP
-FIRST_FIELDS = 7                # of a State in the journal of the first version
 UNSEEN = ("protected", "storm", "speed", "shape", "loop", "secure", "trust", "locks", "snooped",
           "voice", "voices", "med", "auth", "mtu", "stp", "edge", "tree", "priority", "guard")
 # UniFi's words for a QoS policy and for 802.1X on a port, and the switch's. Its multi_host lets each client in by itself.
@@ -1100,10 +1099,4 @@ class DellOs6Backend(CliWriteBackend):
     def unsettled(self):
         if "power" in self._note:
             self._power_back()
-        old = [row for key in ("before", "goal") for row in self._note.get(key, {}).items() if len(row[1]) == FIRST_FIELDS]
-        if old:         # of a version that knew less of a port: what it did not know is as it is now
-            self.read_config()
-            now = plan.dump(self._now)
-            for p, said in old:
-                said += now.get(p, ())[FIRST_FIELDS:]
         return super().unsettled()

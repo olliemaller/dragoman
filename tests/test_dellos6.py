@@ -1398,18 +1398,6 @@ class Dell6(unittest.TestCase):
                 self.assertEqual(self.sw.run, was)
                 self.sw.typed.clear()
 
-    def test_a_journal_of_the_first_version(self):
-        b = self.ready()
-        before = plan.dump({p: s for p, s in b._now.items() if p.startswith("Gi")})
-        goal = copy.deepcopy(before)
-        goal["Gi1/0/5"][1] = 20
-        self.port("Gi1/0/5").update(name="half")
-        b._write_note(before={p: s[:7] for p, s in before.items()}, goal={p: s[:7] for p, s in goal.items()}, made=[], vlans=[1, 10, 20], config="x")
-        b = self.backend()
-        b.unsettled()
-        self.assertEqual(self.lines("Gi1/0/5"), ["storm-control broadcast"])
-        self.assertFalse([c for c in self.sw.typed if "storm" in c])
-
     def test_a_leftover_of_a_mirror_goes_first(self):
         self.sw.run["mirror"] = ["1 source interface Gi1/0/2"]
         b = self.ready()
