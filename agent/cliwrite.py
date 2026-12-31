@@ -223,7 +223,7 @@ class CliWriteBackend(CliBackend):
             self._cut_names.update(names_)
             log.info("translator: %s stored the names of ports %s differently; left so", self.host, [i for i, _ in names_])
             left = []
-        if not left:
+        if not left and not (why and not self.plan.same(self._now, to)):     # `left` does not show all that a cut-off change leaves
             self._write_note(**OVER, failed=None, unsaved=True)
             return True
         log.info("translator: NOT CONFIRMED on %s (%s); taking the change back", self.host,

@@ -313,6 +313,14 @@ class Dell6(unittest.TestCase):
         self.assertIs(b.apply(config({5: {"opmode": "mirror", "mirror_port": "1"}})), False)
         self.assertEqual((self.sw.run["mirror"], self.sw.saves), ([], 0))
 
+    def test_a_mirror_that_is_taken_off_halfway_is_no_success(self):
+        b = self.ready()
+        self.assertTrue(b.apply(config({5: {"opmode": "mirror", "mirror_port": "1"}})))
+        was, saves = sorted(self.sw.run["mirror"]), self.sw.saves
+        self.sw.strike["no monitor session 1 source interface Gi1/0/1"] = "refuse"
+        self.assertIsNot(b.apply(config()), True)
+        self.assertEqual((sorted(self.sw.run["mirror"]), self.sw.saves), (was, saves))
+
     def test_mirrors_that_cannot_be_made(self):
         self.refused(self.ready(), config({17: {"opmode": "mirror", "mirror_port": "1"}}), "cannot be the end of a mirror")
         self.refused(self.ready(), config({5: {"opmode": "mirror", "mirror_port": "1"}, 6: {"opmode": "mirror", "mirror_port": "1"}}), "sets one mirror")

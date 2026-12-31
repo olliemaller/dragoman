@@ -326,7 +326,7 @@ class Dell:
                     return BAD
                 if m[1] and m[2] not in self.run["mirror"]:
                     return BAD
-                (self.run["mirror"].remove if m[1] else self.run["mirror"].append)(m[2])
+                self.run["mirror"] = [x for x in self.run["mirror"] if x != m[2]] + [m[2]] * (not m[1])
                 return ""
             if (m := re.fullmatch(r"interface (port-channel )?(\S+)", cmd)) and (name := "Po" * bool(m[1]) + m[2]) in self.run["ports"]:
                 mode.append(f"config-if-{name}")
