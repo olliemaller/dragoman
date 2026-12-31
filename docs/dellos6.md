@@ -1,7 +1,7 @@
 # Dell N-Series backend (DNOS 6)
 
 > **Little proven yet.** It has run on one N2048P (6.7.1.28) with UniFi Network 11.1.69 on a Cloud Gateway Ultra. Showing it works, and once the controller's
-> settings were made the same as the switch's, there was nothing to change. These changes ran on it and were taken off again, on two ports with nothing plugged in and a spare VLAN,
+> config was edited to match the switch, there was nothing to change. These changes ran on it and were taken off again, on two ports with nothing plugged in and a spare VLAN,
 > without saving: name, VLANs, isolation, PoE, edge port, speed, storm control, egress limit, port off and on, link aggregation, mirroring, loop protection, port security, ACL rules
 > by IP and by MAC address, a blocked client, voice VLAN, a QoS profile, IGMP snooping with its querier, and routing with a DHCP server and a route. The switch took them and listed them as asked;
 > no traffic went through them. 802.1X, DHCP snooping, jumbo frames, spanning tree priority and restart have only run against a simulated switch.
