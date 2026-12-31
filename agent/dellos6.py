@@ -656,8 +656,11 @@ class DellOs6Backend(CliWriteBackend):
         for i, p in want.ports.items():
             s = self._now.get(self.ports[i - 1])
             if s and i not in self._silent:
-                name = re.sub(r"[!|]", "", p.name or "")[:NAME_MAX].strip()
-                p = p._replace(name=name if name and (i, name) not in self._cut_names else portcfg.clean_name(s.name),
+                name, has = re.sub(r"[!|]", "", p.name or "")[:NAME_MAX].strip(), portcfg.clean_name(s.name)
+                if s.name and name and name != has and not Writer.allowed.fullmatch(f'description "{s.name}"'):
+                    notes.append(f"port {i}: its description is NOT changed, as the agent could not type the old one back: change it on the switch")
+                    name = has
+                p = p._replace(name=name if name and (i, name) not in self._cut_names else has,
                                lag=int(channel[p.lag][2:]) if p.lag in channel else NO_CHANNEL + p.lag if p.lag else None,
                                storm=storm.get(i, frozenset()) if "storm-control" in self.features else None,
                                poe=None if not self.poe or not s.poe else modes[i] != "off" if i in modes else s.poe != "never")

@@ -204,6 +204,23 @@ class Dell6(unittest.TestCase):
         self.assertIs(b.apply(config({5: {"@1": "exclude", "@3": "untagged", "name": "Desk"}})), False)
         self.assertEqual((self.sw.run, self.sw.saves), (was, 0))
 
+    def test_a_name_that_cannot_be_typed_back_stays(self):
+        for name in ("Rack | 2", "Desk!", 'The "lab"', "Printer?", "a\\b"):
+            with self.subTest(name):
+                self.port("Gi1/0/5")["name"] = name
+                b, was = self.ready(), copy.deepcopy(self.sw.run)
+                self.sw.strike["switchport access vlan 20"] = "ignore"
+                change = config({5: {"@1": "exclude", "@3": "untagged", "name": "Desk 5"}})
+                with self.assertLogs("dragoman", "INFO") as logs:
+                    self.assertIs(b.apply(change), False)
+                self.assertIn("port 5: its description is NOT changed", "\n".join(logs.output))
+                self.assertEqual(self.sw.run, was)
+                self.sw.strike.clear()
+                self.assertTrue(self.backend().apply(config({5: {"name": "Desk 5"}, 6: {"status": "disabled"}})))
+                self.assertEqual((self.port("Gi1/0/5")["name"], self.port("Gi1/0/6")["on"]), (name, False))
+                self.port("Gi1/0/6")["on"] = True
+                self.sw.typed.clear()
+
     def test_a_save_that_fails_is_not_called_saved(self):
         b = self.ready()
         self.sw.full = True
