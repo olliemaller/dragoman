@@ -96,7 +96,7 @@ class Writer(Cli):
                          r"|(?:no )?interface vlan (?!1$)\d+|(?:no )?ip routing|(?:no )?service dhcp|(?:no )?ip route [\d.]+ [\d.]+ (?:Null0|[\d.]+|vlan \d+)"
                          r"|(?:no )?ip dhcp excluded-address [\d.]+(?: [\d.]+)?|(?:no )?ip dhcp pool UNIFI-\d+|ip address [\d.]+ [\d.]+|no ip address"
                          r"|(?:no )?ip helper-address [\d.]+|network [\d.]+ [\d.]+|(?:default-router|dns-server) [\d.]+|lease \d+(?: \d+){0,2}"
-                         r"|(?:no )?monitor session 1 (?:mode|(?:source|destination) interface " + PORT + r")"
+                         r"|(?:no )?monitor session 1 (?:mode|(?:source|destination) interface " + PORT + r")|no monitor session 1 destination interface"
                          r"|description \"[^\x00-\x1f\"\\?!|]{1,%d}\"|copy running-config startup-config" % NAME_MAX)
     enters = re.compile(r"configure|interface .*|vlan \d+|mac access-list .*|ip access-list .*|radius server .*|class.*|policy-map .*")
     keys, uplinks = {}, ()          # {RADIUS server: its key}, and the uplink, with the ports it shares a port-channel with
@@ -284,7 +284,7 @@ def settings(text):
         elif line == "exit":
             at = None
         elif at is not None:
-            if not line.startswith("key "):
+            if not line.startswith(("key ", "!")):          # "!match ip dscp 46(ef)" is a remark above the line itself
                 at.append(line)
         elif line.startswith("monitor session "):
             mirror.append(line.removeprefix("monitor session "))

@@ -318,7 +318,12 @@ class Dell:
                 self.run["vlans"].add(v)
                 mode.append(f"config-vlan{v}")
                 return ""
+            if cmd == "no monitor session 1 destination interface":
+                self.run["mirror"] = [x for x in self.run["mirror"] if " destination " not in x]
+                return ""
             if m := re.fullmatch(r"(no )?monitor session (1 (?:mode|(?:source|destination) interface \S+))", cmd):
+                if m[1] and " destination " in m[2]:       # it does not take the port here
+                    return BAD
                 if m[1] and m[2] not in self.run["mirror"]:
                     return BAD
                 (self.run["mirror"].remove if m[1] else self.run["mirror"].append)(m[2])
@@ -423,7 +428,7 @@ class Dell:
                 elif not name.startswith("class "):
                     out += name.replace("class-map", "class-map match-all") + " in" * name.startswith("policy") + "\n"
                     for x in mine:
-                        inner = [x, *self.run["blocks"][x], "exit"] if x.startswith("class ") else ['key 7 "0f1e2d"' if x.startswith("key") else x.replace("dscp 46", "dscp ef")]
+                        inner = [x, *self.run["blocks"][x], "exit"] if x.startswith("class ") else ['key 7 "0f1e2d"'] if x.startswith("key") else ["!" + x + "(ef)"] * (x == "match ip dscp 46") + [x]
                         out += "".join(f"{y}\n" for y in inner)
                     out += "exit\n"
             for name, rules in self.run["lists"].items():

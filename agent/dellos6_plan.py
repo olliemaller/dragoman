@@ -522,7 +522,7 @@ def port_steps(a, b, fresh=False):
 def _mirror(s, on):
     ends = [f"monitor session {SESSION} {what} interface {p}" for what, p in (("destination", s.probe), ("source", s.source)) if p]
     mode = [f"monitor session {SESSION} mode"] * bool(ends and s.enabled)
-    return ends + mode if on else [f"no {c}" for c in mode + ends[::-1]]
+    return ends + mode if on else [f"no {c}".partition(f" {s.probe}")[0] if " destination " in c else f"no {c}" for c in mode + ends[::-1]]
 
 
 def steps(now, to, make=(), drop=()):
