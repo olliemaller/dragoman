@@ -664,7 +664,8 @@ def refusals(mapped, want, live, now, uplink, up, leave=()):
         elif l.odd and w != l:
             out.append(f"port {idx} ({port}) is {l.odd}, which the agent does not change: leave it out of DELLOS6_PORTS")
         elif (c := now.get(now[port].lag, now[port])).mode == "trunk" and (new := {
-                v for v in want.vlans - (live.vlans or want.vlans) - w.tagged - {w.native} if c.allowed == portcfg.ALL or v in c.allowed}):
+                v for v in want.vlans - (live.vlans or want.vlans) - w.tagged - {w.native} if c.allowed == portcfg.ALL
+                or v in c.allowed and (w.native, w.tagged) == (l.native, l.tagged)}):       # else its list is written anew
             out.append(f"port {idx} ({port}) carries every VLAN, so also the new {sorted(new)}: give it a list of VLANs on the switch first"
                        if c.allowed == portcfg.ALL else f"port {idx} ({port}) already lists the new VLANs {sorted(new)}: take them off its list on the switch first")
         elif w.native is None and l.native is not None:

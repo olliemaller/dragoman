@@ -185,6 +185,8 @@ class Dell6(unittest.TestCase):
         b = self.ready()
         self.port("Gi1/0/5").update(mode="trunk", allowed="1,10,30")
         self.refused(b, config({5: {"@2": "tagged"}, 6: {"@1": "exclude", "@4": "untagged"}}, [*NETS, (30, "exclude")]), "already lists the new VLANs [30]")
+        self.assertTrue(b.apply(config({5: {"@2": "tagged", "@3": "tagged"}, 6: {"@1": "exclude", "@4": "untagged"}}, [*NETS, (30, "exclude")])))
+        self.assertEqual((self.port("Gi1/0/5")["allowed"], self.port("Gi1/0/6")["access"]), ("1,10,20", 30))
 
     def test_a_new_vlan_and_a_trunk_that_carries_all(self):
         self.port("Gi1/0/17")["allowed"] = "all"
