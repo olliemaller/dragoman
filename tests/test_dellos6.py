@@ -619,6 +619,21 @@ class Dell6(unittest.TestCase):
                 self.assertEqual((self.sw.run, self.sw.saves), (was, 0))
                 self.sw.typed.clear()
 
+    def test_every_host_mode_set_by_hand_comes_back(self):
+        lines = self.lines("Gi1/0/5")
+        for mode in ("multi-auth", "multi-domain", "multi-domain-multi-host", "multi-host", "single-host"):
+            with self.subTest(mode):
+                self.port("Gi1/0/5")["lines"] = [*lines, f"authentication host-mode {mode}"]
+                b, was = self.ready(), copy.deepcopy(self.sw.run)
+                self.sw.strike = {"authentication enable": "refuse"}
+                other = "multi_host" if mode == "multi-host" else "auto"
+                self.assertIs(b.apply(config({5: {"dot1x.mode": other}}) + self.whole(**self.LOGIN)), False)
+                self.sw.strike = {}
+                self.assertEqual(self.sw.run, was)
+                self.assertTrue(b.apply(config({6: {"name": "Desk"}})))
+                self.port("Gi1/0/6")["name"] = was["ports"]["Gi1/0/6"]["name"]
+                self.sw.typed.clear()
+
     def test_802_1x_without_a_server(self):
         b = self.ready()
         with self.assertLogs("dragoman", "INFO") as logs:

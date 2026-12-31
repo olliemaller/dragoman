@@ -79,7 +79,7 @@ WHOLE = [r"keepalive", r"switchport port-security", r"ip dhcp snooping(?: vlan [
          r"dot1x system-auth-control", r"aaa authentication dot1x default radius", r"aaa authorization network default radius",
          r"mab request format attribute 1 groupsize 12 separator - uppercase", r"spanning-tree bpdu-protection"]
 SETTINGS = [(r"authentication port-control (?:auto|force-(?:un)?authorized)", r"-", r"authentication port-control .*"),
-            (r"authentication host-mode multi-(?:host|auth)", r"no authentication host-mode", r"authentication host-mode .*"),
+            (r"authentication host-mode (?:multi-(?:host|auth|domain|domain-multi-host)|single-host)", r"no authentication host-mode", r"authentication host-mode .*"),
             (r"mab", r"no mab", r"mab"), (r"no lldp med", r"lldp med", r"no lldp med"),
             (r"spanning-tree disable", r"no spanning-tree disable", r"spanning-tree disable"),
             (r"spanning-tree portfast", r"no spanning-tree portfast", r"spanning-tree portfast"),

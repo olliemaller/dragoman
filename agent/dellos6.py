@@ -87,7 +87,7 @@ class Writer(Cli):
                          r"|match (?:ip dscp|ip precedence|cos|protocol|srcl4port|dstl4port) (?:\d+|tcp|udp|icmp|igmp|gre|icmpv6)|assign-queue [0-6]"
                          r"|mark (?:ip-dscp|ip-precedence|cos) \d+|(?:no )?service-policy in \S+|(?:no )?lldp med|system jumbo mtu \d+|no system jumbo mtu"
                          r"|switchport voice vlan(?: \d+)?|no switchport voice vlan|authentication port-control (?:auto|force-(?:un)?authorized)"
-                         r"|authentication host-mode multi-(?:host|auth)|no authentication host-mode|(?:no )?mab|(?:no )?(?:" + "|".join(plan.LOGINS) + r")"
+                         r"|authentication host-mode [a-z-]+|no authentication host-mode|(?:no )?mab|(?:no )?(?:" + "|".join(plan.LOGINS) + r")"
                          r"|" + "|".join(plan.OFF.values()) + r""
                          r"|radius server auth [\d.]+|no radius server [\d.]+|auth-port \d+|show authentication interface (?:ten)?gigabitethernet [\d/]+"
                          r"|spanning-tree(?: priority \d+)?|(?:no )?spanning-tree (?:disable|portfast|auto-portfast|bpdu-protection)|reload"
