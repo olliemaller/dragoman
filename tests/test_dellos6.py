@@ -888,6 +888,13 @@ class Dell6(unittest.TestCase):
         self.assertEqual(self.sw.typed, [])
         self.assertTrue(b.apply(self.trees({**other, 7: {"name": "Desk"}})))
 
+    def test_an_uplink_that_is_not_on_the_switch(self):
+        lag = {"opmode": "aggregate", "lag": "1"}
+        self.assertTrue(self.tree_ready().apply(self.trees({5: lag, 6: lag})))
+        self.sw.typed.clear()
+        b = self.backend(DELLOS6_STP="1", DELLOS6_PORTS="Gi1/0/1-16,Gi1/0/99,Gi1/0/18-48,Te1/0/1-2")
+        self.refused(b, self.trees({5: lag, 6: lag, 7: {"name": "Desk"}}, **{"dhcp_snoop.status": "enabled"}), "port 17 (Gi1/0/99) is not on the switch")
+
     def test_without_an_uplink_a_group_is_compared_too(self):
         lag = {"opmode": "aggregate", "lag": "1"}
         self.assertTrue(self.tree_ready().apply(self.trees({5: lag, 6: lag})))

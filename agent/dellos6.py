@@ -687,11 +687,11 @@ class DellOs6Backend(CliWriteBackend):
                 notes.append("spanning tree is in a mode the agent does not set, so it stays as it is")
             out.update({i: p._replace(stp=True, edge="auto", guard=False) for i, p in out.items()})
             return True, None
-        kept = self._kept(out)
+        kept, up = self._kept(out), self._now.get(self.ports[self.uplink - 1]) if self.uplink else None
         for i, p in out.items():
             if s := self._now.get(self.ports[i - 1]):
                 own = self._now.get(f"Po{p.lag}" if p.lag else s.lag, s)
-                if self.uplink and (i == self.uplink or s.lag and s.lag == self._now[self.ports[self.uplink - 1]].lag):
+                if up and (s is up or s.lag and s.lag == up.lag):
                     if (p.stp, p.edge) != (own.stp, own.edge):
                         notes.append(f"port {i}: spanning tree is NOT changed, as this is the uplink: set it on the switch")
                     p = p._replace(stp=own.stp, edge=own.edge)
