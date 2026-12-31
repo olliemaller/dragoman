@@ -4,7 +4,7 @@
 > config was edited to match the switch, there was nothing to change. These changes ran on it and were taken off again, on two ports with nothing plugged in and a spare VLAN,
 > without saving: name, VLANs, isolation, PoE, edge port, speed, storm control, egress limit, port off and on, link aggregation, mirroring, loop protection, port security, ACL rules
 > by IP and by MAC address, a blocked client, voice VLAN, a QoS profile, IGMP snooping with its querier, and routing with a DHCP server and a route. The switch took them and listed them as asked;
-> no traffic went through them. 802.1X, DHCP snooping, jumbo frames, spanning tree priority and restart have only run against a simulated switch.
+> no traffic went through them. Everything else, 802.1X, DHCP snooping, jumbo frames, spanning tree priority and restart among it, has only run against a simulated switch.
 > It changes nothing until you set `DELLOS6_APPLY=1`. Read "Trying it safely" before you do.
 
 `DEVICE_BACKEND=dellos6` puts a Dell N-Series switch behind the UniFi controller, over SSH. The N1500, N2000 and N3000 share one command line; a stack
@@ -25,7 +25,7 @@ If the login starts at the user level (the prompt ends in `>`), the agent types 
 
 ## Running it
 
-The settings are in `examples/dellos6.env` and `docs/deploy.md`. An N2048P has 48 copper ports and two SFP+: UniFi ports 1 to 48 are `Gi1/0/1` to `Gi1/0/48`,
+[The setup command](setup.md) asks for what it needs and writes the files. By hand: the settings are in `examples/dellos6.env` and `docs/deploy.md`. An N2048P has 48 copper ports and two SFP+: UniFi ports 1 to 48 are `Gi1/0/1` to `Gi1/0/48`,
 49 and 50 are `Te1/0/1` and `Te1/0/2`. As a US-48-750W it is drawn with four cages, of which the last two stay empty.
 
 | Setting | What the agent does |

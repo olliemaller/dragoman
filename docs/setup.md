@@ -7,6 +7,8 @@ mkdir office-switch && cd office-switch
 docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/out" ghcr.io/wmcparla/dragoman:latest python configure.py
 ```
 
+On a Synology the commands need `sudo`: [the Synology guide](synology.md). On Unraid, use [the Apps page](unraid.md).
+
 First prepare the switch as [its guide](../README.md#does-it-work-with-my-switch) says, and take a backup of it. Then it asks for:
 
 1. **which kind of switch it is**
@@ -50,7 +52,8 @@ the Cisco SG200, access points, Linux bridges and HomePlug. They start from [an 
 **A Catalyst or a Juniper** names more or fewer ports than it has on the front, so setup shows the list it worked out and asks whether it is right. Compare it with the
 switch, uplink module and all, and type the list if it is not.
 
-**RouterOS** gets two things more. When the switch does not take a secure connection yet, it prints the commands to prepare it. And it shows the switch's certificate before it
+**RouterOS** gets three things more. Setup shows the ports in the switch's bridge, and you can type the list without the ones you do not want in UniFi, such as a copper
+management port. The UniFi model goes by the number of ports that are left. When the switch does not take a secure connection yet, it prints the commands to prepare it. And it shows the switch's certificate before it
 asks for the password; from then on the agent accepts only that one. To compare it, see the fingerprint of `rest` in `/certificate/print detail` on the switch.
 
 ## What dragoman finds itself
@@ -58,7 +61,8 @@ asks for the password; from then on the agent accepts only that one. To compare 
 Without a `DEVICE_MAC`, the agent asks these switches at its first start too, so a setup by hand or on Unraid needs no more than the switch's address, login and uplink.
 
 - **`DEVICE_MAC`:** a Ubiquiti prefix and three bytes of its own. Where the switch gives a MAC or serial number of its own, it always gets the same one; otherwise it is made up once.
-- **`DEVICE_MODEL`**, its name and `DEVICE_SYSID`: the smallest UniFi switch in the agent's list with at least as many ports.
+- **`DEVICE_MODEL`**, its name and `DEVICE_SYSID`: the smallest UniFi switch in the agent's list with at least as many ports. An EdgeSwitch with PoE gets
+  [the UniFi switch with the same ports](edgeswitch.md#running-it).
 - **RouterOS:** [the ports and the bridge](routeros.md#what-it-finds-itself) as well.
 - **Catalyst** (`CISCO_PORTS`): the gigabit and 10 gigabit ports, without those the switch calls "not present", which belong to uplink modules it does not have. A stack is not guessed.
 - **Juniper** (`JUNOS_PORTS`): the ports it has an interface for, and the empty SFP+ cages from `show chassis fpc pic-status`. A QSFP port without an interface is left out,
@@ -71,6 +75,10 @@ once: tried again and again, some switches lock it.
 
 ## Tested
 
-RouterOS on a virtual MikroTik, up to a switch adopted in UniFi Network 10.6. Horaco on three emulated switches that run the
-vendors' firmware (V1.9, V1.9.1 and V200.1). EdgeSwitch on a simulated one. The others with made-up answers only. None on a real switch yet:
+RouterOS on two real switches with RouterOS 7.17beta4, a CRS305-1G-4S+ and a CRS326-24S+2Q+, by [@eivamu](https://github.com/eivamu)
+([#200](https://github.com/wmcparla/dragoman/issues/200)): the ports, QSFP+ lanes included, were found in the right order. They stopped there; the rest, up to a switch
+adopted in UniFi Network 10.6, has run on a virtual MikroTik only.
+
+Horaco on three emulated switches that run the
+vendors' firmware (V1.9, V1.9.1 and V200.1). EdgeSwitch on a simulated one. The others with made-up answers only. None of these on a real switch yet:
 [tell us](https://github.com/wmcparla/dragoman/issues) how it went, right or wrong.

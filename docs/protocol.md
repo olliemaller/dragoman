@@ -199,10 +199,12 @@ simulated switch, adopted over inform):
 - **No answer twice.** Every answer but a noop carries the controller's clock, `server_time_in_utc` in milliseconds
   (all 240 the lab agents logged on 10.6.109 and 11.2.51). On an adopted key the agent takes only one newer than the
   last, so a recorded config or `setdefault` cannot be played back. The mark is kept in `state.json` and starts again
-  with each adoption. A controller whose clock is set back is ignored (logged) until it passes the mark. One that was
-  more than five minutes ahead is heard again at once when its clock is right by the agent's own, but only if the host
-  sets that from a time server (`timedatectl` says "System clock synchronized: yes"): otherwise the agent cannot
-  tell it from a recording.
+  with each adoption. A controller whose clock is set back is ignored (logged) until it passes the mark, whatever the
+  agent's own clock shows: a time server's answer is not sealed with the key, so a host clock set back to the day of
+  a recording must not let that recording in. If the controller's clock was far ahead when an answer was taken
+  (`last_answer` in `state.json`, in milliseconds, is then in the future), adopt the device again: Forget it in the
+  controller, delete `state.json`, restart the agent and adopt it. Recordings are sealed with the old key and are
+  of no use against the new one.
 - **An answer has 30 seconds**, however slowly it arrives, and one that is not HTTP is logged like a failed inform.
 - **Forget.** Forgetting an adopted device in the controller, four trials: in three the next inform got `setdefault`
   once, and a device told to ignore it got HTTP 400 with an empty body on every later inform; in the first (the
@@ -639,7 +641,10 @@ enabled accounts with a real crypt hash and a login shell are accepted (the hash
 
 A session opened with the site's login ends when that login does: after a `setdefault`, or once a `system_cfg` has another
 password hash for its user, no such user, or `sshd.auth.passwd=disabled`. At most 8 sessions from one address and 32 in
-all stay open; one more closes the oldest.
+all stay open; one more from an address closes its oldest, and one more in all the oldest from the address with the most.
+Connections that have not logged in yet have the same limits, so clients that keep connecting from a few addresses drop each
+other and not the controller's login. Clients at more than 32 addresses, or at the controller's own, can still keep it out for
+as long as they go on: keep the port off networks you do not trust.
 
 Commands are parsed for `set-adopt` / `set-inform` and answered with exit 0; their URL is taken only if it passes
 the checks under "Lifecycle" (the key is taken either way, if it is 32 hex digits). An adopted device takes them

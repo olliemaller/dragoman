@@ -103,6 +103,8 @@ If something is wrong, say so in the settings (and in a hardware report): `optio
 netdevs and in what order, and a `list port '<netdev> copper|sfp <Mbit/s>'` line, kind or speed or both, for each port to
 correct.
 
+A port the UniFi model does not have gets no settings from the controller. It keeps those it has, and the log says so.
+
 UniFi draws the faceplate of the `model` in the settings, not the ports reported, so choose a UniFi model with the same
 ports. The controller is told each port's `media` and `speed_caps`: `GE`/1048623, `2P5GE`/1048687 and `SFP+`/1048928, as real
 UniFi switches report them (`docs/protocol.md`), and `SFP`/1048608, `FE`, `5GE` and `10GE` by the same bits, not checked against
@@ -864,8 +866,15 @@ Answers are read with the key the inform was sent with and must be AES-GCM (`doc
 answer over 2 MB or one that would decompress past 8 MB is refused. On an adopted key, an answer whose
 `server_time_in_utc` is not newer than the last one taken is ignored as a replay. The mark is
 saved before the answer is acted on, so a recorded Restart does not work again after the restart; a config that comes back
-unchanged with every answer is written once. An answer older than a mark that lies in the future (a controller whose clock
-was wrong) is taken again only if its own time is right by the switch's clock, and that has been set from a time server.
+unchanged with every answer is written once. The mark only rises, whatever the switch's clock shows: that is set by a time
+server, whose answer is not sealed with the key, so a clock set back to the day of a recording does not let it in. A
+controller whose clock was set back is therefore ignored until it passes the mark, and the log names both times
+(`"setparam" answer of 2026-03-01 10:00:00 UTC not newer than the last one, of 2031-03-01 10:00:00 UTC`). If the mark is
+far ahead because the controller's clock was wrong when an answer was taken, adopt the switch again: Forget in the
+controller, delete `state.json`, restart the service and adopt as in "Adoption". Answers recorded before are sealed with
+the old key. Deleting `answered.json` and restarting the service also lets the controller in again, but keeps the key: any
+recorded answer can then be played back until the controller's next one is taken, and one recorded while its clock was
+ahead until that time comes.
 After an inform that fails, the next waits 10 s, doubling to a minute.
 
 The HTTP exchange is written out in `switch/internal/exchange/transport.go` rather than taken from Go's `net/http`,

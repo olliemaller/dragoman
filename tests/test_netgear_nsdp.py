@@ -443,6 +443,19 @@ class CodecTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             nsdp.ports_to_bitmap({9}, 8)
 
+    def test_gs110emx_multigig_link_speeds(self):
+        # GS110EMX firmware 1.0.2.8, captured 0x0c00 records on ports 9 and 10.
+        for raw, speed in (("090700", 2500), ("090800", 5000)):
+            with self.subTest(raw=raw):
+                records = [bytes((i, 0, 0)) for i in range(1, 9)]
+                records.extend([bytes.fromhex(raw), bytes.fromhex("0a0601")])
+                links = nsdp.decode_link(records, 10)
+                self.assertEqual(links[8]["speed"], speed)
+                self.assertTrue(links[8]["up"])
+                self.assertTrue(links[8]["full_duplex"])
+                self.assertEqual(links[9]["speed"], 10000)
+                self.assertEqual(links[9]["flow"], 1)
+
     def test_decoders_from_fixtures(self):
         links = nsdp.decode_link([v for t, v in nsdp.parse_tlvs(
             body_bytes(FIX_108, 0x0c00), nsdp.TYPE_ONLY_EMPTY_TAGS) if t == 0x0c00], 8)
@@ -560,6 +573,19 @@ class CodecTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exceeds 6 entries"):
             nsdp.read_fdb_pages(read_page, max_entries=6)
 
+    def test_fdb_paging_ends_after_its_time(self):
+        clock, cursors = [1000.0], []
+
+        def slow_page(cursor):    # one record a page, one second each, without end
+            cursors.append(cursor)
+            clock[0] += 1
+            return fdb_page(cursor + 1, [(1, 1, 1, bytes((2, 0, 0, 0, cursor >> 8, cursor & 0xff)))])
+
+        with mock.patch.object(nsdp.time, "monotonic", lambda: clock[0]):
+            with self.assertRaisesRegex(TimeoutError, "not read within 30 s"):
+                nsdp.read_fdb_pages(slow_page)
+        self.assertEqual(len(cursors), 31)
+
     def test_fdb_group_records_to_ports(self):
         records = [
             {"iftype": 1, "ifid": 0, "vlan": 1, "mac": "02:00:00:00:00:06"},
@@ -638,8 +664,24 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(got[0x0004], MAC_108)
         self.assertEqual(got[0x6000], b"\x08")
         self.assertEqual(c.read([0x0009, 0x000a, 0x0010]), [(0x0009, b""), (0x000a, b""), (0x0010, b"")])
-        self.assertEqual(c.switch_mac, MAC_108)
+        self.assertEqual(c.switch_mac, b"\x00" * 6)    # the backend sets it, from its identity read
         self.assertTrue(all(req["seq"] in f.seen_seqs for req in f.requests))
+
+    def test_an_authentication_failure_as_answer_to_a_read_blocks_nothing(self):
+        f = self.fake(model=MODEL_116)
+        c = self.client(f, password="password", auth="auth-v2")
+        c.switch_mac = MAC_116
+        answer = f._tag_value
+        for result in (nsdp.RESULT_PASSWORD, nsdp.RESULT_TOKEN, nsdp.RESULT_LOCKOUT):
+            f._tag_value = lambda tag, req_value=b"", result=result: (result, b"")
+            for read in (lambda: c.read([0x0c00]), lambda: c.read_single(0x0c00), c.read_salt,
+                         lambda: c.read_with_value(0x0015, b"\x00\x00"), lambda: c.write([(0x3000, b"\x02\x00\x01")])):
+                with self.assertRaisesRegex(ValueError, "without a credential"):
+                    read()
+            self.assertFalse(c.auth_blocked)
+        f._tag_value = answer
+        c.write([(0x3000, struct.pack(">BH", 2, 1))])
+        self.assertEqual((len(f.op3), f.wrong_tokens), (1, 0))
 
     def test_unique_sequence_skips_zero_and_fake_drops_duplicates(self):
         c = nsdp.NsdpClient("127.0.0.1", 1, 63321)
@@ -708,7 +750,7 @@ class ClientTest(unittest.TestCase):
             salt = c.read_salt()
             token = nsdp.auth_v2_token("wrong", MAC_116, salt)
             with self.assertRaisesRegex(PermissionError, message):
-                c.read_with_value(0x0015, struct.pack(">H", 0) + token)
+                c.read_with_value(0x0015, struct.pack(">H", 0) + token, credential=True)
             self.assertTrue(c.auth_blocked)
         self.assertEqual(f.wrong_tokens, 3)
 
@@ -1571,6 +1613,71 @@ class BackendTest(unittest.TestCase):
         b.read_state()
         self.fake.ignore_from_write = 2
         self.assertIsNone(self.apply_ports(ports, nets))
+
+    def test_read_state_gs116_fdb_out_of_time_keeps_last_good_table(self):
+        b = self.start(model=MODEL_116, fdb=[(1, 2, 10, bytes.fromhex("020000000001"))])
+        rows = b.read_state()[0]
+        asked = len(self.fake.requests)
+        with mock.patch.object(nsdp, "FDB_TIME", -1), self.assertLogs("dragoman.netgear_nsdp", "INFO") as logs:
+            rows2 = b.read_state()[0]
+        self.assertEqual(rows2[1]["mac_table"], rows[1]["mac_table"])
+        self.assertIn("FDB table not read within", "\n".join(logs.output))
+        self.assertFalse(any(r.get("tags") in ([0x0017], [0x0015]) for r in self.fake.requests[asked:]))
+        with self.assertLogs("dragoman.netgear_nsdp", "INFO") as logs:
+            self.assertEqual(b.read_state()[0][1]["mac_table"], rows[1]["mac_table"])
+        self.assertIn("reads work again", "\n".join(logs.output))
+
+    def test_gs116_a_refused_salt_read_stops_one_fdb_read_and_no_write(self):
+        b = self.start(model=MODEL_116, fdb=[(1, 2, 10, bytes.fromhex("020000000001"))])
+        rows = b.read_state()[0]
+        answer = self.fake._tag_value
+        self.fake._tag_value = lambda tag, req_value=b"": (
+            (nsdp.RESULT_PASSWORD, b"") if tag == 0x0017 else answer(tag, req_value))
+        with self.assertLogs("dragoman.netgear_nsdp", "INFO") as logs:
+            self.assertEqual(b.read_state()[0][1]["mac_table"], rows[1]["mac_table"])
+        self.assertIn("cannot read FDB TLV 0x0015", "\n".join(logs.output))
+        with self.assertRaises(ValueError):
+            b._send_op(("pvid", 7, 1), 16)
+        self.assertFalse(b.client.auth_blocked or b._auth_blocked)
+        self.fake._tag_value = answer
+        with self.assertLogs("dragoman.netgear_nsdp", "INFO") as logs:
+            self.assertEqual(b.read_state()[0][1]["mac_table"], rows[1]["mac_table"])
+        self.assertIn("reads work again", "\n".join(logs.output))
+        b._send_op(("pvid", 7, 1), 16)
+        self.assertEqual((len(self.fake.op3), self.fake.wrong_tokens), (1, 0))
+
+    def test_gs116_not_supported_after_a_table_was_read_is_a_failed_read(self):
+        b = self.start(model=MODEL_116, fdb=[(1, 2, 10, bytes.fromhex("020000000001"))])
+        rows = b.read_state()[0]
+        answer = self.fake._tag_value
+        self.fake._tag_value = lambda tag, req_value=b"": (
+            (nsdp.RESULT_TLV, b"") if tag == 0x0015 else answer(tag, req_value))
+        with self.assertLogs("dragoman.netgear_nsdp", "INFO") as logs:
+            self.assertEqual(b.read_state()[0][1]["mac_table"], rows[1]["mac_table"])
+        self.assertIn("cannot read FDB TLV 0x0015", "\n".join(logs.output))
+        self.fake._tag_value = answer
+        with self.assertLogs("dragoman.netgear_nsdp", "INFO") as logs:
+            self.assertEqual(b.read_state()[0][1]["mac_table"], rows[1]["mac_table"])
+        self.assertIn("reads work again", "\n".join(logs.output))
+
+    def test_gs116_a_later_reply_does_not_change_the_switch_mac(self):
+        b = self.start(model=MODEL_116, fdb=[(1, 2, 10, bytes.fromhex("020000000001"))])
+        b.read_state()
+        self.assertEqual(b.client.switch_mac, MAC_116)
+        answer = self.fake._tag_value
+
+        def other_mac(tag, req_value=b""):
+            result, value = answer(tag, req_value)
+            if tag in (0x0c00, 0x3000):    # their records go out as they are: one more TLV rides along
+                value += nsdp.build_tlv(0x0004, bytes.fromhex("020000000099"))
+            return result, value
+
+        self.fake._tag_value = other_mac
+        b.read_state()
+        b.read_config()
+        self.assertEqual(b.client.switch_mac, MAC_116)
+        self.assertEqual(b.read_state()[0][1]["mac_table_count"], 1)    # the token for the FDB page was still right
+        self.assertEqual(self.fake.wrong_tokens, 0)
 
     def test_auth_failure_first_write_blocks_future_writes(self):
         b = self.start(model=MODEL_108, password="right")

@@ -21,6 +21,10 @@ switch's management on a network you trust.
 
 ## Running it
 
+**Use [the setup command](setup.md):** it asks for the switch's address and login, finds the rest, and writes the files. On a Synology, see [its guide](synology.md).
+
+By hand:
+
     DEVICE_BACKEND=edgeswitch
     DEVICE_MODEL=USXG
     DEVICE_MODEL_DISPLAY=US-16-XG
@@ -63,6 +67,7 @@ point: the controller then draws the switch behind that.
 | clients per port and VLAN | `show mac-addr-table` |
 | spanning tree: role, forwarding or blocked | `show spanning-tree mst port summary 0 all`; where the firmware refuses it (1.12.2 does), `show spanning-tree`, which lists only the active ports |
 | neighbours in the topology | `show lldp remote-device all` |
+| its own MAC for topology (`service_mac`) | `Burned In MAC Address` in `show version` |
 | uptime | `show sysinfo` |
 | CPU and memory | `show process cpu` |
 | temperature (the hottest sensor's) and fan level | `show environment` |
@@ -234,4 +239,4 @@ upgraded in place from 0.17.1 and from 0.18.0-rc.1; the upgrade itself changed n
 
 Not proven on a real switch: changing spanning tree, 2.5 Gbit/s set by the agent and a link with a 2.5 Gbit/s module, whether an egress limit or storm control holds the traffic to it, taking a change back, any other
 model, a port-channel with members, ports in access and trunk mode, PoE, seeding with
-`CONTROLLER_URL`, and the drawing of the other models above.
+`CONTROLLER_URL`, whether the `Burned In MAC Address` reported as `service_mac` is the chassis ID the switch sends over LLDP, and the drawing of the other models above.

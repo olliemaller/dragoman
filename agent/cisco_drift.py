@@ -37,7 +37,7 @@ DEFAULT = object()   # "the family is at its IOS default", whether written out o
 BOOT_TOLERANCE = 120   # seconds; a 3850 takes far longer than this to reboot
 
 
-# Lines of a port that keep traffic or a device out.
+# Lines of a port that keep traffic or a device out. Storm control is not one: it limits a rate and shuts nobody out.
 GUARD_LINE = re.compile(r"(?:authentication|dot1x|mab|ip access-group|switchport (?:port-security|protected)"
                         r"|spanning-tree bpduguard|shutdown)\b")
 
@@ -537,16 +537,18 @@ class Repairs:
 
     def refused(self, desired, drift):
         """The blocks known() leaves out because IOS keeps refusing them, not because it shows them in other words, and
-        that keep something out: without them more passes than UniFi shows. A refused line that only sets how a port works
-        does not hold the config back."""
+        that keep something out (802.1X, DHCP snooping, a port's guard lines): without them more passes than UniFi shows. A
+        refused line that only sets how a port works, storm control among them, does not hold the config back."""
         return {k for k in self.refusals & (drift.keys() - self.known(desired, drift).keys())
-                if k == dot1x.BLOCK or any(GUARD_LINE.match(d.line or "") for d in drift[k])}
+                if k in (dot1x.BLOCK, "late") or any(GUARD_LINE.match(d.line or "") for d in drift[k])}
 
     def pushed(self, desired, drift, failed=(), refused=()):
         """`failed`: the blocks of the push with an error, as merge_record() takes them; `refused`: the commands IOS refused.
-        "top" in `failed` stands for every global block, so of these it is the one the refused command belongs to."""
+        "top" in `failed` stands for every global block, so of these it is the one the refused command belongs to. The late
+        block has its own name there, also when it was not sent because the block of the port it trusts failed."""
         words = [c.strip().removeprefix("no ") for c in refused]
         for key, d in drift.items():
             self.last[key] = (tuple(desired.get(key, [])), tuple(d))
-            bad = key in failed if is_interface(key) else any(w in l for w in words for l in (*desired.get(key, ()), *d))
+            bad = key in failed if is_interface(key) or key == "late" else \
+                any(w in l for w in words for l in (*desired.get(key, ()), *d))
             (self.refusals.add if bad else self.refusals.discard)(key)

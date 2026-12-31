@@ -9,6 +9,11 @@
 command line on the GS108PEv2; NSDP is its management protocol on these models. Other models get a read-only
 fallback: identity and port state are shown, but `read_config()` and writes are refused.
 
+On a **GS110EMX** (firmware 1.0.2.8), cycling a copper port through 100 Mbit/s, 1, 2.5, 5 and 10 Gbit/s
+gave link status records (0x0c00) with speed codes 4, 5, 7, 8 and 6 respectively. The 2.5 and 5 Gbit/s
+records were captured on physical hardware and replayed against the decoder. No controller was involved
+in this test. The GS110EMX uses the read-only fallback.
+
 **Model compatibility:** GS116Ev2 is the hardware-tested 16-port model. Netgear distributes one
 `JGS516PE_GS116Ev2` firmware image, and JGS516PE is the PoE sibling sharing that image and the same NSDP
 profile (16 ports, 100 VLANs, auth-v2, Plus Utility gate, FDB TLV). The backend accepts the NSDP model string
@@ -84,9 +89,11 @@ redistribute Netgear firmware and requires the user to download the official
 Netgear image locally. The backend queries `0x0015` only on GS116Ev2/JGS516PE;
 on stock firmware the switch answers TLV unsupported (`0x0300`) once per agent
 run, the backend remembers it and does not ask again, leaving `mac_table` empty
-without failing the inform. If a supported FDB read later fails (for example an
-authentication failure), the last good table is kept for up to 180 seconds of
-failed reads and then cleared with a log line. JGS516PE is expected to
+without failing the inform. Once a table has been read in a run, the same answer
+is a failed read and the backend asks again at the next reading. All pages of one FDB read share 30 seconds; a table
+that takes longer counts as a failed read. If a supported FDB read later fails
+(for example an authentication failure), the last good table is kept for up to
+180 seconds of failed reads and then cleared with a log line. JGS516PE is expected to
 be firmware-identical but is **untested on JGS516PE hardware**.
 
 ## Preparing the switch
@@ -128,6 +135,14 @@ read its TLVs. The optional patched-GS116Ev2 FDB TLV `0x0015` is the exception: 
 per page. Unauthenticated reads expose model, MAC, serial, IP config, firmware, VLAN topology, PVIDs, six
 counters per port and more.
 
+Nothing proves who sent a reply either. A host that can send UDP to the agent with the switch's address as source
+can make a reading fail or show wrong values while it keeps sending. What one such reply can do for good is
+limited: only the answer to a request that carried the password or a token (a write, or a page of the patched FDB
+read) can block writes until the agent restarts, and the agent takes the switch's MAC, which goes into every token,
+once from its identity read. A forged salt has the same effect as a forged refusal, because the switch then refuses
+the token made from it. A forged "not supported" ends the FDB read until the agent restarts only before a first
+table was read.
+
 Run the switch management traffic and the dragoman agent on a **dedicated management VLAN**, and treat that VLAN
 as protection for the agent's own traffic rather than as an NSDP access-control boundary:
 
@@ -141,8 +156,12 @@ as protection for the agent's own traffic rather than as an NSDP access-control 
   except the dragoman agent.
 - Change the factory password (`password`) to a strong, unique, non-reused one. The credential is only weakly
   obfuscated on the wire: GS108PEv2 XORs it with a fixed public key, so one captured write reveals it; GS116Ev2
-  sends an 8-byte auth-v2 token derived from the password, switch MAC and a fresh 4-byte salt, and a captured
-  token is replayable until another `0x0017` read or password change. Three wrong tokens trigger a lockout.
+  sends an 8-byte auth-v2 token derived from the password, switch MAC and a fresh 4-byte salt. Each token byte is
+  an XOR of password, MAC and salt bytes, so one captured salt with its token is as good as the password: it gives
+  the token for any later salt, until the password changes. That was worked out from the token scheme and run
+  against the test suite's simulated switch, not against hardware. The agent sends a token with every write, once
+  at each start for the FDB read, and on patched firmware with every page of the FDB read, about every 30 seconds.
+  Three wrong tokens trigger a lockout.
 - The GS116Ev2/JGS516PE firmware accepts a lone DHCP-mode write (`0x000b`) without auth; any L2-reachable client can move
   the switch's address that way. The backend never sends it. Enable Plus Utility only while NSDP management is
   needed, keep TFTP disabled, and protect physical/serial console access, which bypasses NSDP security.

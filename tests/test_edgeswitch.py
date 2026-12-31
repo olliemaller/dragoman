@@ -89,6 +89,11 @@ Interface RemID    Chassis ID                            Port ID                
         self.assertEqual(edgeswitch.uptime(text("sysinfo")), 174 * 86400 + 19 * 3600 + 51)
         self.assertIsNone(edgeswitch.uptime(""))
 
+    def test_own_chassis(self):
+        self.assertEqual(edgeswitch.own_chassis(text("version")), "02:00:00:00:0a:ff")
+        self.assertIsNone(edgeswitch.own_chassis(text("version").replace("02:00:00:00:0A:FF", "not-a-mac")))
+        self.assertIsNone(edgeswitch.own_chassis(""))
+
     def test_spanning_tree_of_a_switch_without_the_port_summary(self):
         got = edgeswitch.spanning("", text("spanning"))
         self.assertEqual(got, {"0/1": (True, "designated", "forwarding"), "0/2": (True, "alternate", "discarding"),
@@ -267,6 +272,18 @@ class Reading(unittest.TestCase):
         self.assertEqual([rows[i].get("sfp_found") for i in (4, 5, 1, 13)], [True, False, True, None])
         self.assertEqual((rows[2]["sfp_vendor"], rows[2]["sfp_temperature"]), ("FINISAR CORP.", 26.1))
         self.assertEqual((len(lldp), system["uptime"], env["general_temperature"]), (2, 15102051, 42))
+        self.assertEqual(b.chassis, "02:00:00:00:0a:ff")
+
+    def test_chassis_kept_when_a_later_read_lacks_show_version(self):
+        b = self.backend(Switch())
+        self.assertIsNone(b.chassis)
+        b.read_state()
+        self.assertEqual(b.chassis, "02:00:00:00:0a:ff")
+        answers = {c: text(f) for c, f in ANSWERS.items()}
+        answers["show version"] = ""
+        with mock.patch.object(b, "_get", return_value=answers):
+            b.read_state()
+        self.assertEqual(b.chassis, "02:00:00:00:0a:ff")
 
     def test_firmware_that_refuses_the_spanning_tree_summary(self):
         b = self.backend(Switch(refuse=("show spanning-tree mst port summary 0 all",)))
@@ -308,6 +325,7 @@ class Reading(unittest.TestCase):
         self.assertEqual((rows[0]["up"], rows[0]["speed"], rows[0]["name"], system, lldp), (True, 10000, "0/1", {}, []))
         self.assertNotIn("rx_bytes", rows[0])
         self.assertNotIn("sfp_vendor", rows[0])
+        self.assertIsNone(b.chassis)
         self.assertIsNone(b.read_config().vlans)
         with self.assertRaisesRegex(ValueError, "show port all: % Invalid input"):
             self.backend(Switch(refuse=("show port all",))).read_state()

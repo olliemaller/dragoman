@@ -631,8 +631,74 @@ class SnmpTest(unittest.TestCase):
             with mock.patch.object(b.client, "walk", side_effect=ConnectionError("no SNMP answer")) as walk:
                 self.assertRaises(ConnectionError, b._extra, snmp.LAG_OF)
                 self.assertEqual((b._extra(snmp.GROUP), b._extra(snmp.GROUP), walk.call_count), ({}, {}, 2))    # asked once
-            with mock.patch.object(b.client, "walk", side_effect=ConnectionRefusedError()):
-                self.assertRaises(ConnectionRefusedError, b._extra, snmp.PARTNER)
+
+    def test_one_socket_that_is_not_connected(self):
+        """Every read leaves from the same port. A connected socket would take an ICMP error from any sender, at any time between two reads."""
+        b = self.backend(mib())
+        b.read_state()
+        sock = b.client._sock
+        port = sock.getsockname()[1]
+        b.read_state()
+        self.assertEqual((b.client._sock, sock.getsockname()[1]), (sock, port))
+        self.assertRaises(OSError, sock.getpeername)
+
+    def test_a_port_where_nothing_listens_is_no_answer(self):
+        """The kernel's "port unreachable" is not heard, so it is the same as a switch that is off: tried again, then no answer."""
+        b = self.backend(mib())
+        closed = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        closed.bind(("127.0.0.1", 0))
+        b.client.address = closed.getsockname()
+        closed.close()
+        with mock.patch.multiple(snmp, TIMEOUT=0.05, TRIES=2), mock.patch.object(snmp.socket, "socket", wraps=socket.socket) as made:
+            with self.assertRaisesRegex(ConnectionError, "no SNMP answer"):
+                b.client.walk(snmp.UPTIME)
+        self.assertEqual(made.call_count, 2)        # a new socket after each try without an answer
+
+    def test_an_answer_from_another_address_is_not_taken(self):
+        other = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(other.close)
+
+        def elsewhere(answer):
+            other.sendto(answer, ("127.0.0.1", b.client._sock.getsockname()[1]))
+            return []
+        b = self.backend(mib(), spoil=elsewhere)
+        with mock.patch.multiple(snmp, TIMEOUT=0.05, TRIES=2), self.assertRaises(ConnectionError):
+            b.client.walk(snmp.UPTIME)
+
+    def test_wide_port_lists_do_not_hold_the_read(self):
+        """The switch says how long a VLAN's port list is. Only the mapped ports' bits are read, and the time of the read counts here too."""
+        wide = {str(v): bits(1, 3) + b"\xff" * 60000 for v in range(1, 9)}
+        tables = {"egress": wide, "untagged": {**wide, "2": bits(3)}}
+        start = time.monotonic()
+        member, plain, vlans = snmp.vlans_of(tables, [1, 2, 3, 40000, 600000])
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertEqual((member[1], member[2], member[40000], member[600000]), (set(range(1, 9)), set(), set(range(1, 9)), set()))
+        self.assertEqual((plain[1], plain[3], vlans), (set(range(1, 9)) - {2}, set(range(1, 9)), set(range(1, 9))))
+        with self.assertRaisesRegex(TimeoutError, "longer than"):
+            snmp.vlans_of(tables, [1], time.monotonic() - 1)
+        b = self.backend(mib())
+        real = snmp.vlans_of
+        with mock.patch.object(snmp, "vlans_of", side_effect=lambda *args: time.sleep(0.3) or real(*args)), \
+                mock.patch.object(snmp, "READ_TIME", 0.2), self.assertRaises(TimeoutError):
+            b.read_config()
+
+    def test_a_trunk_column_is_1024_vlans(self):
+        self.assertEqual(snmp.allowed_on([b"\xff" * 128 + b"\xff" * 60000, None, b"\x80" + bytes(300)]), set(range(1, 1024)) | {2048})
+
+    def test_a_number_longer_than_snmp_has(self):
+        """A switch can send an integer of any length. One of thousands of digits could not be put in an inform."""
+        self.assertEqual(snmp.value(0x46, b"\0" + b"\xff" * 8), (1 << 64) - 1)
+        for tag in (2, 0x41, 0x42, 0x43, 0x46):
+            self.assertRaisesRegex(snmp.SnmpError, "a number of 10 bytes", snmp.value, tag, bytes(10))
+        b = self.backend({**mib(), f"{snmp.UPTIME}.0": 10 ** 5000})
+        self.assertRaises(snmp.SnmpError, b.client.walk, snmp.UPTIME)
+        b.tick()
+        self.assertIn("a number of", str(b.failing))
+        # as a request's number it is just not the answer
+        other = snmp.tlv(0x30, snmp.ber_int(1) + snmp.tlv(4, b"") + snmp.tlv(
+            0xA2, snmp.tlv(2, bytes(2000)) + snmp.ber_int(0) + snmp.ber_int(0) + snmp.tlv(0x30, b"")))
+        self.assertIsNone(snmp.response(other, 5))
+        self.assertEqual(self.backend(mib(), spoil=lambda a: [other, a]).client.walk(snmp.UPTIME), {"0": 12345})
 
     def test_an_empty_answer_ends_the_walk(self):
         b = self.backend(mib())

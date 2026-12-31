@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from tests.util import fixture
+from tests.util import every_port, fixture
 import cisco
 import cisco_drift as drift
 import cisco_session as session
@@ -255,9 +255,9 @@ TRUNK_SHOWN = ["switchport trunk allowed vlan 1,30", "switchport mode trunk", "s
 
 
 def lab_cfg():
-    return "\n".join(["switch.vlan.1.id=1", "switch.vlan.1.mode=untagged", "switch.vlan.2.id=30",
-                      "switch.vlan.2.mode=tagged", "switch.stp.status=enabled", "switch.stp.version=rstp",
-                      "switch.stp.priority=32768"])
+    return every_port(12) + "\n".join(["switch.vlan.1.id=1", "switch.vlan.1.mode=untagged", "switch.vlan.2.id=30",
+                                       "switch.vlan.2.mode=tagged", "switch.stp.status=enabled", "switch.stp.version=rstp",
+                                       "switch.stp.priority=32768"])
 
 
 class CompareTest(unittest.TestCase):
@@ -673,10 +673,10 @@ class BackendTest(unittest.TestCase):
         self.assertIsNone(b.apply(lab_cfg()))
         self.assertLess(time.monotonic() - began, 4)
 
-    def refusing(self, *refused):
+    def refusing(self, *refused, more=""):
         """A backend whose switch refuses the lines `refused`, after a config, a drift check and the config again, now with
         another name on port 1; and the two results."""
-        cfg = lab_cfg() + "\nswitch.dot1x.status=enabled\nswitch.port.3.dot1x.mode=auto\nswitch.vlan.2.port.3.mode=exclude"
+        cfg = lab_cfg() + "\nswitch.dot1x.status=enabled\nswitch.port.3.dot1x.mode=auto\nswitch.vlan.2.port.3.mode=exclude" + more
         fake = FakeIOS(errors={l: "% Invalid input detected at '^' marker." for l in refused}, width=511)
         with mock.patch.dict(os.environ, {"CISCO_UPLINK": "12"}):
             b = self.backend(fake)
@@ -703,6 +703,24 @@ class BackendTest(unittest.TestCase):
     def test_a_refused_line_that_guards_nothing_does_not_hold_the_config_back(self):
         _, _, first, again = self.refusing("spanning-tree portfast")
         self.assertEqual((first, again), (False, True))
+        storm = "\nswitch.port.3.stormctrl.status=enabled\nswitch.port.3.stormctrl.type=rate\nswitch.port.3.stormctrl.bcast=100"
+        _, _, first, again = self.refusing("storm-control broadcast level pps 100", more=storm)   # a limit, not a guard
+        self.assertEqual((first, again), (False, True))
+
+    def test_dhcp_snooping_ios_refuses_to_start_is_never_reported_as_on(self):
+        b, fake, first, again = self.refusing("ip dhcp snooping", more="\nswitch.dhcp_snoop.status=enabled")
+        self.assertEqual((first, again), (False, False))
+        self.assertIn("interface TenGigabitEthernet1/0/1", fake.typed)       # the rest is still sent
+        self.assertNotIn("ip dhcp snooping", fake.typed)                     # what IOS refuses is not
+        self.assertNotIn("ip dhcp snooping", self.record(b).get("late", []))
+
+    def test_dhcp_snooping_held_back_for_its_trusted_port_is_never_reported_as_on(self):
+        # Whatever line of the uplink IOS refuses, snooping does not start: the port it trusts must be set first.
+        for line in ("ip dhcp snooping trust", "switchport nonegotiate"):
+            b, fake, first, again = self.refusing(line, more="\nswitch.dhcp_snoop.status=enabled")
+            self.assertEqual((first, again), (False, False), line)
+            self.assertNotIn("ip dhcp snooping", fake.typed)
+            self.assertNotIn("ip dhcp snooping", self.record(b).get("late", []))
 
     def test_verify_dry_run_sends_nothing(self):
         with mock.patch.dict(os.environ, {"CISCO_APPLY": "0"}):

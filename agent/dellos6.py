@@ -38,7 +38,7 @@ STATUS, SWITCHPORT, NAMES, ADMIN = "show interfaces status", "show interfaces sw
 VLANS, LAGS, POWER = "show vlan", "show interfaces port-channel", "show power inline"
 MACS, TREE, LLDP, COUNTERS, SYSTEM, VERSION = "show mac address-table", "show spanning-tree", "show lldp remote-device all", \
     "show interfaces counters", "show system", "show version"
-STATE = (STATUS, ADMIN, NAMES, MACS, TREE, LLDP, COUNTERS, SYSTEM, VERSION)
+STATE = (STATUS, ADMIN, NAMES, MACS, TREE, COUNTERS, SYSTEM, VERSION)
 STORM, RUNNING = "show storm-control all", "show running-config"    # the second also has password hashes: only port lines are kept
 CONFIG = (STATUS, ADMIN, NAMES, SWITCHPORT, VLANS, LAGS, STORM, RUNNING)
 RATE_MAX = 14880000             # packets per second of storm control
@@ -584,7 +584,7 @@ class DellOs6Backend(CliWriteBackend):
         self._check_map()
 
     def read_state(self):
-        a = self._get(STATE + (LAGS,) + (POWER,) * self.poe, STATE[:1])
+        a = self._get(STATE + (LAGS,) + (POWER,) * self.poe + (LLDP,), STATE[:1])   # LLDP last: clishell._ask
         found, named = ports(a[STATUS], a[ADMIN]), names(a[NAMES])
         self._map(found)
         if self.poe:

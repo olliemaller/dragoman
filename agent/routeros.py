@@ -57,7 +57,7 @@ class Refused(ValueError):
 
 class Rest:
     """The switch's REST API. Each request has a connection of its own, except inside `with rest:`, where they share one:
-    on a small switch's CPU the TLS handshake costs more than most answers."""
+    on a small switch's CPU the TLS handshake costs more than most answers. An answer has webread.ANSWER_TIME to be complete."""
 
     def __init__(self, host, port, user, password, pins):
         self.connect = lambda: pins.https(host, port, TIMEOUT)
@@ -80,9 +80,12 @@ class Rest:
         if conn.sock:
             conn.sock.settimeout(self.timeout)
         try:
-            conn.request(method, "/rest" + path, None if body is None else json.dumps(body).encode(), self.headers)
-            answer = conn.getresponse()
-            status, raw = answer.status, webread.read(answer)
+            if not conn.sock:
+                conn.connect()
+            with webread.within([conn.sock]):   # the timeout counts from the last byte only
+                conn.request(method, "/rest" + path, None if body is None else json.dumps(body).encode(), self.headers)
+                answer = conn.getresponse()
+                status, raw = answer.status, webread.read(answer)
             done = True
         except http.client.HTTPException as exc:
             raise ConnectionError(f"{method} {path}: {type(exc).__name__} {exc}".rstrip()) from None
@@ -130,11 +133,14 @@ def names(value):
 
 
 def vlan_ids(value):
-    """The ids of a "10,20-22" list."""
+    """The ids of a "10,20-22" list. ValueError for what is no VLAN id: an answer may name more than fit in the memory."""
     out = set()
     for part in names(value):
         lo, _, hi = part.partition("-")
-        out |= set(range(int(lo), int(hi or lo) + 1))
+        lo, hi = int(lo), int(hi or lo)
+        if not 1 <= lo <= hi <= portcfg.VLAN_MAX:
+            raise ValueError(f"vlan-ids {part[:24]!r}: not VLAN ids (1-{portcfg.VLAN_MAX})")
+        out |= set(range(lo, hi + 1))
     return out
 
 
@@ -181,11 +187,11 @@ class Raw:
         """The agent's bond a port is in, or None."""
         return next((b for b, e in self.bonds.items() if name in names(e.get("slaves"))), None)
 
-    def members(self, kind, skip_disabled=True):
-        """{VLAN id: interfaces} of the static VLAN table, `kind` "tagged" or "untagged"."""
+    def members(self, kind):
+        """{VLAN id: interfaces} of the static VLAN table, `kind` "tagged" or "untagged". A disabled entry has none."""
         out = {}
         for v in self.vlans:
-            if not (skip_disabled and yes(v.get("disabled"))):
+            if not yes(v.get("disabled")):
                 for vid in vlan_ids(v["vlan-ids"]):
                     out.setdefault(vid, set()).update(names(v.get(kind)))
         return out
@@ -265,7 +271,7 @@ def operations(want, live, raw, ports):
     for name in added:
         p = next(want.ports[i] for i, c in carrier.items() if c == name)
         ops.append(("PUT", "/interface/bridge/port", {"bridge": bridge, "interface": name, **bridge_port(p)}))
-    now = {k: raw.members(k, skip_disabled=False) for k in ("tagged", "untagged")}
+    now = {k: raw.members(k) for k in ("tagged", "untagged")}
     target = {}
     for vid in set(now["tagged"]) | set(now["untagged"]) | {v for p in want.ports.values() for v in p.tagged} \
             | raw.routed:
@@ -274,18 +280,28 @@ def operations(want, live, raw, ports):
         if vid in raw.routed and bridge not in plain:
             tag.add(bridge)
         target[vid] = (tag, plain)
+    own = own_vlans(raw)
     for v in raw.vlans:
+        if yes(v.get("disabled")):
+            continue   # switched off by hand: it stays off; a VLAN of it that UniFi wants is refused in refusals()
         vids = vlan_ids(v["vlan-ids"])
-        have = (names(v.get("tagged")), names(v.get("untagged")))
-        if all(target.get(x) == have for x in vids) and not yes(v.get("disabled")):
-            for x in vids:
-                target.pop(x)
-        elif len(vids) == 1 and next(iter(vids)) in target and any(target[next(iter(vids))]):
-            tag, plain = target.pop(next(iter(vids)))
-            ops.append(("PATCH", f"/interface/bridge/vlan/{v['.id']}",
-                        {"tagged": ",".join(sorted(tag)), "untagged": ",".join(sorted(plain)), "disabled": "no"}))
-        else:   # one entry for several VLANs (written again one by one below), or a VLAN with no port left
+        alike = {}   # {(tagged, untagged): the VLANs of this entry that get them}
+        for x in sorted(vids):
+            if any(target.get(x, ())):
+                alike.setdefault(tuple(map(frozenset, target[x])), set()).add(x)
+        if not alike:   # no VLAN of it has a port left
             ops.append(("DELETE", f"/interface/bridge/vlan/{v['.id']}", None))
+            continue
+        # RouterOS takes no second entry for a VLAN. Where the VLANs of one no longer get the same ports, the largest group
+        # stays in it, one the switch itself may be reached in before any other; the rest leave it and are written below.
+        to = max(alike, key=lambda k: (bool(alike[k] & own), len(alike[k]), -min(alike[k])))
+        body = {} if alike[to] == vids else {"vlan-ids": portcfg.ranges(alike[to])}
+        if to != (names(v.get("tagged")), names(v.get("untagged"))):
+            body.update({"tagged": ",".join(sorted(to[0])), "untagged": ",".join(sorted(to[1]))})
+        if body:
+            ops.append(("PATCH", f"/interface/bridge/vlan/{v['.id']}", body))
+        for x in alike[to]:
+            target.pop(x)
     for vid, (tag, plain) in sorted(target.items()):
         if tag or plain:
             ops.append(("PUT", "/interface/bridge/vlan",
@@ -330,8 +346,9 @@ def refusals(want, live, raw, ports, protect):
     """Why `want` must not be sent, in words; empty when it may be. The rollback does not help where the agent still
     reaches the switch while what is behind a port no longer does: such a port is named in ROUTEROS_PROTECT."""
     out = portcfg.protected(want, live, protect, "ROUTEROS_PROTECT")
+    ops = [] if out else operations(want, live, raw, ports)
     if protect and not out:   # what the comparison with `want` cannot show
-        now, then = vlan_table(raw), vlans_after(raw, operations(want, live, raw, ports))
+        now, then = vlan_table(raw), vlans_after(raw, ops)
         old, new = groups(live, ports), groups(want, ports)
         for i in sorted(protect):
             bond = raw.bond_of(ports[i - 1])
@@ -341,9 +358,37 @@ def refusals(want, live, raw, ports, protect):
                            "or untagged there while it takes only tagged frames, which the controller cannot express")
             if bond and set(old[bond]) != set(new[bond]):
                 out.append(f"port {i} is in ROUTEROS_PROTECT and the ports of its aggregation would change")
+    off = {x for v in raw.vlans if yes(v.get("disabled")) for x in vlan_ids(v["vlan-ids"])}
+    twice = off & {x for method, path, body in ops if (method, path) == ("PUT", "/interface/bridge/vlan")
+                   for x in vlan_ids(body["vlan-ids"])}
+    if twice:   # RouterOS takes no second entry for a VLAN beside a disabled one either ("vlan already added")
+        out.append(f"VLAN {portcfg.ranges(twice)} is wanted on a port, and its entry in the VLAN table is disabled: RouterOS takes no "
+                   "second entry for it. Enable or remove that entry on the switch, or take the VLAN off the ports in the controller")
+    apart = missing(raw, ops)
+    if apart:
+        out.append(f"VLAN {portcfg.ranges(apart)} would be out of the VLAN table for a moment, and the switch itself may be reached in it: "
+                   "its entry there names several VLANs, which would no longer all have the same ports. Give each of them an entry of its own")
     if protect and not yes(raw.bridge.get("vlan-filtering")):
         out.append(f"VLAN filtering would be turned on, which changes what ports {sorted(protect)} (ROUTEROS_PROTECT) carry: "
                    "turn it on yourself first")
+    return out
+
+
+def own_vlans(raw):
+    """The VLANs the switch itself may be reached in: those with a VLAN interface on the bridge, and the bridge's own pvid."""
+    return raw.routed | {int(raw.bridge.get("pvid") or 1)}
+
+
+def missing(raw, ops):
+    """The VLANs of own_vlans() that are, after one of `ops`, without an interface they have before and after them all.
+    The agent would lose the switch there, and the rest of `ops` with it."""
+    menu, own, out = "/interface/bridge/vlan/", own_vlans(raw), set()
+    kept = [{v: m & b.get(v, set()) for v, m in a.items() if v in own}
+            for a, b in zip(vlan_table(raw), vlans_after(raw, ops))]
+    for n, (method, path, body) in enumerate(ops, start=1):
+        if path.startswith(menu) and (method == "DELETE" or "vlan-ids" in body):
+            for keep, then in zip(kept, vlans_after(raw, ops[:n])):
+                out |= {v for v, m in keep.items() if m - then.get(v, set())}
     return out
 
 
@@ -692,9 +737,7 @@ class RouterOSBackend(PolledBackend):
         left, vlans = ["never read back"], vlans_after(raw, ops)
         while time.monotonic() < end - 5:
             try:
-                left = [t for _, t, _ in portcfg.diff(want, self.read_config())]
-                if vlan_table(self._raw) != vlans:
-                    left.append("the VLAN table is not what was written")
+                left = self._left(want, vlans)
                 if not left:
                     for s in self._armed():
                         self.rest("DELETE", f"/system/scheduler/{s['.id']}")
@@ -703,9 +746,16 @@ class RouterOSBackend(PolledBackend):
             except polled.ERRORS as exc:
                 log.info("translator: %s not readable yet (%s)", self.host, exc)
             time.sleep(2)
-        log.info("translator: NOT CONFIRMED on %s (%s); the switch puts its old settings back", self.host,
-                 "; ".join(left) or "the rollback had already run")
-        return self._undone(end)
+        if left:
+            log.info("translator: NOT CONFIRMED on %s (%s); the switch puts its old settings back", self.host, "; ".join(left))
+        return self._undone(end, (want, vlans))
+
+    def _left(self, want, vlans):
+        """What the switch's config, read now, lacks of `want` and of the VLAN table `vlans`, in words."""
+        left = [t for _, t, _ in portcfg.diff(want, self.read_config())]
+        if vlan_table(self._raw) != vlans:
+            left.append("the VLAN table is not what was written")
+        return left
 
     def _undo(self, script, end):
         try:
@@ -714,11 +764,16 @@ class RouterOSBackend(PolledBackend):
             log.info("translator: %s did not take the undo (%s); its scheduler does it", self.host, exc)
         return self._undone(end)
 
-    def _undone(self, end):
-        """Wait for the rollback entry to be gone, which is the script's last act; always False."""
+    def _undone(self, end, written=None):
+        """Wait for the rollback entry to be gone, which is the script's last act; False. With `written`, (want, vlans) of
+        the change, the switch is read once more then: an entry that went because the agent removed it, with the answer
+        lost, leaves the switch running the change, and that is True."""
         while time.monotonic() < end + 30:
             try:
                 if not self._armed():
+                    if written and not self._left(*written):
+                        log.info("translator: %s runs the change: the answer to its confirmation was lost", self.host)
+                        return True
                     log.info("translator: %s runs its settings from before the change again", self.host)
                     return False
             except polled.ERRORS:
@@ -740,6 +795,9 @@ class RouterOSBackend(PolledBackend):
         bridge, one loop protection closed until the interface is."""
         name = self._port_id("port-recovery", port)
         if name is None:
+            return
+        if self.first.held:
+            log.info("port-recovery port %d: not done (the first config is held)", port)
             return
         bond, members = next(((b["name"], names(b.get("slaves"))) for b in self.rest("GET", "/interface/bonding")
                               if b["name"].startswith(LAG) and name in names(b.get("slaves"))), (None, {name}))
@@ -820,6 +878,9 @@ class RouterOSBackend(PolledBackend):
     def power_cycle(self, port):
         if port not in self._poe or port == self.uplink or port in self.protect or not self.apply_enabled:
             log.info("power-cycle port %d: not done (dry run, no PoE there, the uplink, or in ROUTEROS_PROTECT)", port)
+            return
+        if self.first.held:
+            log.info("power-cycle port %d: not done (the first config is held)", port)
             return
         self.rest("POST", "/interface/ethernet/poe/power-cycle", {".id": self._poe_entry(port), "duration": "5s"})
         log.info("power-cycle port %d: power off for 5 s", port)

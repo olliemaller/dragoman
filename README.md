@@ -13,7 +13,7 @@ clients next to your UniFi gear, and on [many switches](#does-it-work-with-my-sw
 > or code ([`NOTICE`](NOTICE)).
 
 [Does it work with my switch?](#does-it-work-with-my-switch) · [Before you start](#before-you-start) · [Quick start](#quick-start) ·
-[Unraid](docs/unraid.md) · [OpenWrt](docs/switch.md#installing) · [Features](docs/features.md) · [Help wanted](#help-wanted)
+[Unraid](docs/unraid.md) · [Synology](docs/synology.md) · [OpenWrt](docs/switch.md#installing) · [Features](docs/features.md) · [Help wanted](#help-wanted)
 
 ## Does it work with my switch?
 
@@ -34,6 +34,7 @@ don't rely on it. Where **Change it** says No, UniFi still lets you change a set
 | **GoodTop** GT-ST018M | Yes | Yes | [horaco](docs/horaco.md) |
 | **HomePlug** powerline pair | Early | No | [homeplug](docs/homeplug.md) |
 | **Horaco**, Sodola, keepLINK, Hasivo, AMPCOM 2.5G | Yes | Yes | [horaco](docs/horaco.md) |
+| **HPE Aruba** Instant On 1930 *(next release)* | Yes | Early, as an option | [snmp](docs/snmp.md), [changing it](docs/aruba1930.md) |
 | **Juniper** EX and QFX (ELS) | Yes | Early | [junos](docs/junos.md) |
 | **Linux bridge** | Early | No | [linuxbridge](docs/linuxbridge.md) |
 | **MikroTik** with RouterOS 7 | Yes | Early | [routeros](docs/routeros.md) |
@@ -72,7 +73,8 @@ Tested with UniFi Network 10.6 (self-hosted) and 11.2 (UDM Pro).
 ## Quick start
 
 You need a computer that is always on and runs Docker, such as a NAS or a small server. **On Unraid**, install dragoman from the Apps page instead: [the Unraid guide](docs/unraid.md).
-On **OpenWrt** it runs on the switch itself: [the OpenWrt guide](docs/switch.md#installing).
+**On a Synology** the commands differ a little: [the Synology guide](docs/synology.md).
+Only if **the switch itself runs OpenWrt**, dragoman runs on the switch, without Docker: [the OpenWrt guide](docs/switch.md#installing).
 
 **1. Set it up.** Find your switch in [the table](#does-it-work-with-my-switch), and prepare it as its guide says. Then, in a new folder for this switch:
 

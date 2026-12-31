@@ -54,6 +54,12 @@ class ConfigTest(unittest.TestCase):
     def test_a_native_vlan_the_trunk_does_not_carry(self):
         self.assertIsNone(self.port(switched("ge-0/0/0", "20", "trunk", "<native-vlan-id>1</native-vlan-id>")).native)
 
+    def test_a_range_that_is_no_vlan_id_is_not_expanded(self):
+        self.assertEqual(len(self.port(switched("ge-0/0/0", "1-4094", "trunk")).tagged), 4094)
+        for vlans in ("1-100000", "4095", "0", "30-20"):
+            with self.subTest(vlans), self.assertRaisesRegex(ValueError, "not VLAN ids"):
+                self.port(switched("ge-0/0/0", vlans, "trunk"))
+
     def test_what_unifi_cannot_express(self):
         self.assertIn("not a switch port", self.port(f"<interface><name>ge-0/0/0</name>{DHCP}</interface>").odd)
         self.assertIn("several", self.port(switched("ge-0/0/0", "1 20", "access")).odd)
@@ -463,11 +469,117 @@ ge-0/0/0
         b.read_state()
         self.assertEqual(b.chassis, "02:00:00:00:00:01")
 
+    @staticmethod
+    def bridge(root_priority, root_mac, own_mac, root_port="<root-cost>2000</root-cost><root-port>xe-0/1/1</root-port>"):
+        return ('<stp-bridge xmlns="http://xml.juniper.net/junos/20.4R0/junos-l2cp"><routing-instance-name>GLOBAL'
+                "</routing-instance-name><context-id>0</context-id><protocol>RSTP</protocol><cist-bridge-parameters>"
+                f"<root-bridge><bridge-priority>{root_priority}</bridge-priority><bridge-mac>{root_mac}</bridge-mac>"
+                f"</root-bridge>{root_port}<hello-time-learned>2</hello-time-learned><this-bridge><bridge-priority>32768"
+                f"</bridge-priority><bridge-mac>{own_mac}</bridge-mac></this-bridge><extended-system-id>0"
+                "</extended-system-id></cist-bridge-parameters></stp-bridge>")
+
+    def test_the_spanning_trees_root(self):
+        """The root and the switch's own priority, as two EX2300-C-12P on 18.2R3 and 20.4R3 answered
+        get-stp-bridge-information (same fields on both). Without them every Juniper showed as a root in UniFi."""
+        self.assertEqual(junos.stp_root(reply(self.bridge(0, "02:00:00:00:00:1E", "02:00:00:00:00:01"))),
+                         {"stp_priority": 32768, "root_switch": "02:00:00:00:00:1e"})
+        self.assertEqual(junos.stp_root(reply(self.bridge(32768, "02:00:00:00:00:01", "02:00:00:00:00:01", ""))),
+                         {"stp_priority": 32768})   # the agent's own MAC stays
+        self.assertEqual(junos.stp_root(junos.ET.Element("nothing")), {})   # spanning tree off
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with mock.patch.dict(os.environ, {"JUNOS_HOST": "192.0.2.9", "JUNOS_USER": "u", "JUNOS_PW": "p",
+                                          "JUNOS_PORTS": "ge-0/0/0"}):
+            b = junos.JunosBackend(tmp.name)
+        answers = {"get-software": reply("<product-model>ex2300-c-12p</product-model>"),
+                   "get-interface": reply(self.INTERFACES),
+                   "get-stp-bridge": reply(self.bridge(0, "02:00:00:00:00:1e", "02:00:00:00:00:01"))}
+        b._session = lambda: FakeSession(answers, [])
+        env = b.read_state()[3]
+        self.assertEqual((env["root_switch"], env["stp_priority"]), ("02:00:00:00:00:1e", 32768))
+        answers["get-stp-bridge"] = junos.RpcError("spanning tree is not running")
+        self.assertNotIn("root_switch", b.read_state()[3])
+
     def test_a_neighbour_with_only_a_port_description(self):
         n = ("<lldp-neighbor-information><lldp-local-port-id>xe-0/0/1</lldp-local-port-id><lldp-remote-chassis-id>"
              "02:00:00:00:00:cc</lldp-remote-chassis-id><lldp-remote-port-description>Camera</lldp-remote-port-description>"
              "</lldp-neighbor-information>")
         self.assertEqual(junos.neighbours(reply(n), ["xe-0/0/1"])[0]["port_id"], "Camera")
+
+    # The brief list as two EX2300-C-12P on 18.2R3 and 20.4R3 gave it: no port ID for a neighbour that also sends a
+    # port description. Their answer for one interface has both, and the interface's SNMP index as the local port ID.
+    BRIEF = ("<lldp-neighbors-information junos:style='brief'><lldp-neighbor-information><lldp-local-port-id>xe-0/1/1"
+             "</lldp-local-port-id><lldp-remote-chassis-id>02:00:00:00:00:cc</lldp-remote-chassis-id>"
+             "<lldp-remote-port-description>Uplink</lldp-remote-port-description></lldp-neighbor-information>"
+             "<lldp-neighbor-information><lldp-local-port-id>ge-0/0/5</lldp-local-port-id><lldp-remote-chassis-id>"
+             "02:00:00:00:00:dd</lldp-remote-chassis-id><lldp-remote-port-id>1</lldp-remote-port-id>"
+             "</lldp-neighbor-information></lldp-neighbors-information>")
+    ONE = ("<lldp-neighbors-information junos:style='detail'><lldp-neighbor-information><lldp-local-port-id>538"
+           "</lldp-local-port-id><lldp-local-interface>xe-0/1/1</lldp-local-interface><lldp-remote-chassis-id>"
+           "02:00:00:00:00:cc</lldp-remote-chassis-id><lldp-remote-port-id-subtype>Locally assigned"
+           "</lldp-remote-port-id-subtype><lldp-remote-port-id>Port 25</lldp-remote-port-id>"
+           "<lldp-remote-port-description>Uplink</lldp-remote-port-description></lldp-neighbor-information>"
+           "</lldp-neighbors-information>")
+
+    def test_the_port_id_the_brief_list_leaves_out(self):
+        ports = ["ge-0/0/5", "xe-0/1/1"]
+        self.assertEqual(junos.without_port_id(reply(self.BRIEF), ports), [("xe-0/1/1", "02:00:00:00:00:CC")])
+        self.assertEqual(junos.port_ids(reply(self.ONE)), {"02:00:00:00:00:CC": "Port 25"})
+        got = junos.neighbours(reply(self.BRIEF), ports, {("xe-0/1/1", "02:00:00:00:00:CC"): "Port 25"})
+        self.assertEqual([(x["local_port_idx"], x["port_id"], x["port_descr"]) for x in got],
+                         [(2, "Port 25", "Uplink"), (1, "1", "")])
+
+    def test_the_port_id_is_asked_for_once(self):
+        """One RPC for the neighbour without a port ID, none for the other, and none again until PORT_ID_EVERY."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with mock.patch.dict(os.environ, {"JUNOS_HOST": "192.0.2.9", "JUNOS_USER": "u", "JUNOS_PW": "p",
+                                          "JUNOS_PORTS": "ge-0/0/5,xe-0/1/1"}):
+            b = junos.JunosBackend(tmp.name)
+        sent = []
+        answers = {"get-software": reply("<product-model>ex2300-c-12p</product-model>"),
+                   "get-interface": reply(self.INTERFACES), "get-lldp-neighbors": reply(self.BRIEF),
+                   "get-lldp-interface-neighbors": reply(self.ONE)}
+        b._session = lambda: FakeSession(answers, sent)
+
+        def asked():
+            return [s for s in sent if "get-lldp-interface-neighbors" in s]
+        self.assertEqual([x["port_id"] for x in b.read_state()[2]], ["Port 25", "1"])
+        self.assertEqual(asked(), ["<get-lldp-interface-neighbors><interface-device>xe-0/1/1</interface-device>"
+                                   "</get-lldp-interface-neighbors>"])
+        b.read_state()
+        self.assertEqual(len(asked()), 1)
+        with mock.patch.object(junos.time, "monotonic", return_value=junos.time.monotonic() + junos.PORT_ID_EVERY + 1):
+            answers["get-lldp-interface-neighbors"] = junos.RpcError("syntax error")
+            self.assertEqual(b.read_state()[2][0]["port_id"], "Port 25")   # a failed read keeps the ID it had
+            b.read_state()
+        self.assertEqual(len(asked()), 2)
+        more = "".join(f"<lldp-neighbor-information><lldp-local-port-id>xe-0/1/1</lldp-local-port-id><lldp-remote-chassis-id>"
+                       f"02:00:00:00:01:{i:02x}</lldp-remote-chassis-id></lldp-neighbor-information>" for i in range(50))
+        answers["get-lldp-neighbors"] = reply(f"<lldp-neighbors-information>{more}</lldp-neighbors-information>")
+        b.read_state()
+        self.assertEqual(len(asked()), 3)   # one RPC for the interface, not one for each neighbour
+
+    def test_a_read_has_one_limit_for_all_its_answers(self):
+        """Each answer comes within RPC_TIMEOUT, all of them together do not come within READ_TIME."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with mock.patch.dict(os.environ, {"JUNOS_HOST": "192.0.2.9", "JUNOS_USER": "u", "JUNOS_PW": "p",
+                                          "JUNOS_PORTS": "ge-0/0/5,xe-0/1/1"}):
+            b = junos.JunosBackend(tmp.name)
+        sent = []
+
+        class Slow(FakeSession):
+            async def rpc(self, body, timeout=0):
+                await asyncio.sleep(0.02)
+                return await super().rpc(body)
+        b._session = lambda: Slow({"get-interface": reply(self.INTERFACES)}, sent)
+        with mock.patch.object(junos, "READ_TIME", 0.07), self.assertRaisesRegex(TimeoutError, "longer than 0.07 s"):
+            b.read_state()
+        self.assertLess(len(sent), len(junos.STATE))
+        sent.clear()
+        self.assertEqual(len(b.read_state()[0]), 2)   # the same switch within the real limit
+        self.assertEqual(len(sent), len(junos.STATE))
 
     def test_uptime_of_a_member(self):
         up = ('<multi-routing-engine-results><multi-routing-engine-item><system-uptime-information>'

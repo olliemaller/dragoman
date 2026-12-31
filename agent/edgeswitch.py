@@ -38,7 +38,7 @@ PORTS, DESCRIPTIONS, STATUS, LAGS, SWITCHPORT = ("show port all", "show interfac
 COUNTERS, MACS, STP, LLDP = ("show interface counters", "show mac-addr-table", "show spanning-tree mst port summary 0 all",
                              "show lldp remote-device all")
 STP_ACTIVE, ENVIRONMENT = "show spanning-tree", "show environment"     # 1.12.2 refuses STP, but answers STP_ACTIVE
-STATE = (PORTS, DESCRIPTIONS, STATUS, LAGS, COUNTERS, MACS, STP, STP_ACTIVE, LLDP, ENVIRONMENT, "show sysinfo", "show version")
+STATE = (PORTS, DESCRIPTIONS, STATUS, LAGS, COUNTERS, MACS, STP, STP_ACTIVE, ENVIRONMENT, "show sysinfo", "show version")
 VLANS, NETWORK = "show vlan brief", "show network"
 CONFIG = (PORTS, SWITCHPORT, DESCRIPTIONS, STATUS, LAGS, STP, STP_ACTIVE, VLANS)
 STP_SUMMARY, STP_PORT = "show spanning-tree summary", "show spanning-tree interface detailed"
@@ -273,6 +273,13 @@ def neighbours(text, mapped):
             out.append({"chassis_id": chassis.upper(), "is_wired": True, "local_port_idx": idx,
                         "local_port_name": f"Port {idx}", "port_descr": "", "port_id": r.get("port id", "")})
     return out
+
+
+def own_chassis(text):
+    """The switch's burned-in MAC from `show version`, lower case; None when the answer lacks a valid MAC.
+    Taken to be the chassis ID in its own LLDP frames: not checked on a real switch yet (docs/edgeswitch.md)."""
+    mac = facts(text).get("burned in mac address", "").lower()
+    return mac if re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", mac) else None
 
 
 def uptime(text):
@@ -610,11 +617,13 @@ class EdgeSwitchBackend(CliWriteBackend):
         self._check_map()
 
     def read_state(self):
-        a = self._get(STATE + (OPTICS_INFO, OPTICS, CPU) + (POE_PORTS, POE_STATUS) * self.poe, STATE[:1])
+        # LLDP last: clishell._ask
+        a = self._get(STATE + (OPTICS_INFO, OPTICS, CPU) + (POE_PORTS, POE_STATUS) * self.poe + (LLDP,), STATE[:1])
         found = ports(a[PORTS])
         self._map(found)
         m = re.search(r"^Software Version\.+ *(\S+)", a["show version"], re.M)
         self._hardware = machine(a["show version"]), m[1] if m else ""
+        self.chassis = own_chassis(a["show version"]) or self.chassis
         if self.poe:
             modes, drawn = poe_modes(a[POE_PORTS]), poe_readings(a[POE_STATUS])
             self._poe = {i: {"poe_mode": {"shutdown": "off", "passive24v": "pasv24"}.get(modes[p], "auto"), **drawn.get(p, {})}

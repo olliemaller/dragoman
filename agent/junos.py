@@ -34,10 +34,15 @@ log = logging.getLogger("dragoman.junos")
 
 END = "]]>]]>"                    # NETCONF 1.0 message separator
 SSH_TIMEOUT, RPC_TIMEOUT, COMMIT_TIMEOUT = 20, 60, 180
+# Seconds for the login and all RPCs of one read. RPC_TIMEOUT counts for one answer, and a read is 12 RPCs and one more for each
+# port with a neighbour, so a switch that answers each just in time could hold the agent for an hour. 48 such ports may take 4 s
+# for each answer. And it is less than HEARTBEAT_MAX_AGE (300), after which the agent counts as stuck.
+READ_TIME = 240
 MARGIN = 15                       # seconds before Junos undoes a commit in which it is no longer confirmed
 UNDO_TIME = 120                   # seconds Junos may take to undo it (a vQFX took one minute longer than asked)
 AF_MOST = 15.4      # watts an 802.3af port gives at most
 READ_EVERY = 30                   # seconds: a small EX answers these reads slowly
+PORT_ID_EVERY = 600               # seconds before a neighbour's port ID is asked for again
 # Switches whose Junos has the older, non-ELS command line (port-mode, ethernet-switching-options).
 OLD = re.compile(r"ex(2200|3200|3300|4200|4500|4550|6210|82\d\d)", re.I)
 # A trunk needs a VLAN. A port UniFi blocks from every network is a trunk of this one alone, which nothing else uses.
@@ -52,6 +57,7 @@ STATE = {
     "lldp": "<get-lldp-neighbors-information/>",
     "local": "<get-lldp-local-info/>",
     "stp": "<get-stp-interface-information/>",
+    "bridge": "<get-stp-bridge-information/>",
     "uptime": "<get-system-uptime-information/>",
     "engine": "<get-route-engine-information/>",
     "lacp": "<get-lacp-interface-information/>",
@@ -104,7 +110,8 @@ def vlan_table(cfg):
 
 
 def members(es, names):
-    """The VLAN ids of an ethernet-switching family's member list, or ALL."""
+    """The VLAN ids of an ethernet-switching family's member list, or ALL. ValueError for a number that is no VLAN id:
+    an answer may name more than fit in the memory."""
     out = set()
     for m in es.iterfind("vlan/members"):
         raw = (m.text or m.findtext("name") or "").strip()
@@ -116,7 +123,10 @@ def members(es, names):
             out.add(names[raw])
         elif re.fullmatch(r"\d+(-\d+)?", raw):
             lo, _, hi = raw.partition("-")
-            out |= set(range(int(lo), int(hi or lo) + 1))
+            lo, hi = int(lo), int(hi or lo)
+            if not 1 <= lo <= hi <= portcfg.VLAN_MAX:
+                raise ValueError(f"vlan members {raw[:24]!r}: not VLAN ids (1-{portcfg.VLAN_MAX})")
+            out |= set(range(lo, hi + 1))
     return out
 
 
@@ -351,16 +361,36 @@ def power(ports, interfaces, controller):
     return found, caps, int(sum(watts(text(c, "controller-maxpower")) for c in controller.iter("controller-information")))
 
 
-def neighbours(root, ports):
-    out = []
+def lldp_entries(root, ports):
+    """(interface, chassis ID in upper case, entry) of each LLDP neighbour on one of the ports."""
     for n in root.iter("lldp-neighbor-information"):
         name = bare(n, "lldp-local-port-id") or bare(n, "lldp-local-interface")
         mac = text(n, "lldp-remote-chassis-id")
         if name in ports and re.fullmatch(r"[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}", mac):
-            idx = ports.index(name) + 1
-            out.append({"chassis_id": mac.upper(), "is_wired": True, "local_port_idx": idx,
-                        "local_port_name": f"Port {idx}", "port_id": either(n, "lldp-remote-port-id", "lldp-remote-port-description"),
-                        "port_descr": text(n, "lldp-remote-port-description")})
+            yield name, mac.upper(), n
+
+
+def without_port_id(root, ports):
+    """(interface, chassis ID) of the neighbours the brief list gives no port ID for. It leaves the ID out when the
+    neighbour also sends a port description; get-lldp-interface-neighbors has both."""
+    return [(name, mac) for name, mac, n in lldp_entries(root, ports) if not text(n, "lldp-remote-port-id")]
+
+
+def port_ids(detail):
+    """{chassis ID: port ID} of the neighbours in a get-lldp-interface-neighbors answer."""
+    return {text(n, "lldp-remote-chassis-id").upper(): text(n, "lldp-remote-port-id")
+            for n in detail.iter("lldp-neighbor-information")}
+
+
+def neighbours(root, ports, known=None):
+    """The LLDP table; `known` {(interface, chassis ID): port ID} fills in the port IDs the brief list leaves out."""
+    out = []
+    for name, mac, n in lldp_entries(root, ports):
+        idx = ports.index(name) + 1
+        out.append({"chassis_id": mac, "is_wired": True, "local_port_idx": idx, "local_port_name": f"Port {idx}",
+                    "port_id": text(n, "lldp-remote-port-id") or (known or {}).get((name, mac))
+                    or text(n, "lldp-remote-port-description"),
+                    "port_descr": text(n, "lldp-remote-port-description")})
     return out
 
 
@@ -368,6 +398,23 @@ def own_chassis(local):
     """The chassis ID the switch sends in its own LLDP frames, lower case: None if it is not a MAC, or LLDP is off."""
     mac = text(local, ".//lldp-local-chassis-id").lower()
     return mac if re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", mac) else None
+
+
+def stp_root(bridge):
+    """The spanning tree's root and the switch's own priority, from get-stp-bridge-information. The agent's MAC stays
+    the root while the switch is it: the bridge MAC is not the one the controller knows. Without spanning tree there is
+    nothing to say."""
+    b = next(bridge.iter("cist-bridge-parameters"), None)
+    if b is None:
+        return {}
+    out, mac = {}, re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+    priority = number(b, "this-bridge/bridge-priority")
+    if priority is not None:
+        out["stp_priority"] = priority
+    own, root = (text(b, f"{k}/bridge-mac").lower() for k in ("this-bridge", "root-bridge"))
+    if mac.fullmatch(root) and root != own:
+        out["root_switch"] = root
+    return out
 
 
 def system(uptime, engine):
@@ -464,6 +511,7 @@ class JunosBackend(PolledBackend):
         self.allow_reboot = os.environ.get("JUNOS_ALLOW_REBOOT", "0") == "1"
         self._model = self._root = None
         self._vlans = {"default": 1}
+        self._port_ids = {}   # {(interface, chassis ID): (the neighbour's port ID, when it was asked for)}
         self._pending = 0   # until then an unconfirmed commit may still be waiting for Junos to undo it
         self._pending_file = os.path.join(state_dir, "junos-pending.json")   # the same over a restart, by the wall clock
         try:
@@ -487,6 +535,15 @@ class JunosBackend(PolledBackend):
 
     # --- read ---------------------------------------------------------------------------------------------------
     async def _get(self, rpcs):
+        try:
+            async with asyncio.timeout(READ_TIME) as limit:
+                return await self._answers(rpcs)
+        except TimeoutError:
+            if limit.expired():
+                raise TimeoutError(f"the switch's answers take longer than {READ_TIME} s") from None
+            raise
+
+    async def _answers(self, rpcs):
         out = {}
         async with self._session() as s:
             if self._model is None:
@@ -505,7 +562,28 @@ class JunosBackend(PolledBackend):
                         raise
                     log.debug("junos: %s: %s", key, exc)
                     out[key] = ET.Element("nothing")
+            if "lldp" in out:
+                out["port-ids"] = await self._ask_port_ids(s, out["lldp"])
         return out
+
+    async def _ask_port_ids(self, s, lldp):
+        """{(interface, chassis ID): port ID} for the neighbours the brief list gives none for. One RPC for an interface,
+        whatever the number of neighbours on it, when one first shows and then every PORT_ID_EVERY seconds."""
+        now, kept, answers = time.monotonic(), {}, {}
+        for name, mac in without_port_id(lldp, self.ports):
+            found, at = self._port_ids.get((name, mac), (None, 0))
+            if found is None or now - at > PORT_ID_EVERY:
+                if name not in answers:
+                    try:
+                        answers[name] = port_ids(await s.rpc("<get-lldp-interface-neighbors><interface-device>"
+                                                             f"{escape(name)}</interface-device></get-lldp-interface-neighbors>"))
+                    except RpcError as exc:
+                        log.debug("junos: LLDP neighbours of %s: %s", name, exc)
+                        answers[name] = {}
+                found, at = answers[name].get(mac) or found or "", now   # a failed read keeps the ID it had
+            kept[(name, mac)] = found, at
+        self._port_ids = kept
+        return {k: found for k, (found, _) in kept.items() if found}
 
     def front_ports(self):
         """The ports there are (frontports.py)."""
@@ -520,9 +598,10 @@ class JunosBackend(PolledBackend):
         if self.poe:
             self._poe, self._caps, self._budget = power(self.ports, a["poe"], a["poe-controller"])
         sys, env = system(a["uptime"], a["engine"])
+        env.update(stp_root(a["bridge"]))
         self.chassis = own_chassis(a["local"]) or self.chassis
         return rows(self.ports, a["interfaces"], a["macs"], a["stp"], self._vlans, a["lacp"]), sys, \
-            neighbours(a["lldp"], self.ports), env
+            neighbours(a["lldp"], self.ports, a.get("port-ids")), env
 
     def read_config(self):
         self._root = self._run(self._get({"config": CONFIG}))["config"]

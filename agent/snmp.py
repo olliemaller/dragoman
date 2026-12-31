@@ -58,6 +58,8 @@ VLAN_BUDGET, VLAN_RETRY = 5, 600   # seconds: for the VLANs of one read, and bef
 PSE, MAIN_PSE = "1.3.6.1.2.1.105.1.1.1", "1.3.6.1.2.1.105.1.3.1.1"            # pethPsePortEntry, pethMainPseEntry
 CISCO_PSE, CISCO_MAIN = "1.3.6.1.4.1.9.9.402.1.2.1", "1.3.6.1.4.1.9.9.402.1.3.1"   # cpeExtPsePortEntry, cpeExtMainPseEntry
 CISCO_CPU, CISCO_MEM = "1.3.6.1.4.1.9.9.109.1.1.1.1", "1.3.6.1.4.1.9.9.48.1.1.1"   # cpmCPUTotalEntry, ciscoMemoryPoolEntry
+ARUBA1930_OID = "1.3.6.1.4.1.11.2.3.7.11.200"
+ARUBA_PSE = "1.3.6.1.4.1.11.2.108.1.1"     # re-rooted rlPethPsePortEntry: .5 drawn mW, .6 max mW
 POE_COLUMNS = {
     "admin": f"{PSE}.3", "detect": f"{PSE}.6", "class": f"{PSE}.10",
     "enable": f"{CISCO_PSE}.1", "max": f"{CISCO_PSE}.6", "drawn": f"{CISCO_PSE}.9", "entity": f"{CISCO_PSE}.11"}
@@ -141,7 +143,10 @@ def text_oid(raw):
 
 
 def value(tag, raw):
-    """int for the number types, bytes for strings, None for "no such object" and "end of the MIB"."""
+    """int for the number types, bytes for strings, None for "no such object" and "end of the MIB". The longest number SNMP has is
+    Counter64, nine bytes with its sign: a longer one is an SnmpError, since a number of thousands of digits cannot be sent on."""
+    if tag in (2, 0x41, 0x42, 0x43, 0x46) and len(raw) > 9:
+        raise SnmpError(f"a number of {len(raw)} bytes")
     if tag == 2:
         return int.from_bytes(raw, signed=True)
     if tag in (0x41, 0x42, 0x43, 0x46):   # Counter32, Gauge32, TimeTicks, Counter64
@@ -164,9 +169,9 @@ def response(data, number):
         if tag != 0x30 or len(parts) != 3 or parts[2][0] != 0xA2:
             return None
         pdu = list(items(parts[2][1]))
+        if len(pdu) != 4 or value(*pdu[0]) != number:
+            return None
     except SnmpError:
-        return None
-    if len(pdu) != 4 or value(*pdu[0]) != number:
         return None
     if value(*pdu[1]):
         raise SnmpError(f"SNMP error {value(*pdu[1])}")
@@ -182,47 +187,65 @@ def response(data, number):
 class Client:
     def __init__(self, host, port, community):
         self.address, self.community = (host, port), community
+        self._sock = self._peer = None         # the socket, and the switch's address as its answers have it
         self.end, self.late = None, False      # when the read under way has to be over; whether a table was cut for that
 
-    def _ask(self, sock, oid):
+    def _socket(self):
+        """One socket for all reads, so the requests keep their source port (a NAT in between drops fewer of them). It is not connected:
+        a connected one takes an ICMP "port unreachable" from any sender for the switch's word, and anybody who knows the two addresses can
+        send those, without seeing the traffic. So a port where nothing listens is no answer, like a switch that is off."""
+        if self._sock is None:
+            self._peer = (socket.gethostbyname(self.address[0]), self.address[1])
+            self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        return self._sock
+
+    def _reset_socket(self):
+        if self._sock is not None:
+            self._sock.close()
+            self._sock = None
+
+    def _ask(self, oid):
         number = random.randrange(1, 1 << 31)
         for _ in range(TRIES):
-            sock.send(request(self.community, number, [oid], BULK))
-            end = time.monotonic() + TIMEOUT
-            while (left := end - time.monotonic()) > 0:
-                sock.settimeout(left)
-                try:
-                    got = response(sock.recv(65535), number)
-                except TimeoutError:
-                    break
-                if got is not None:
-                    return got
+            sock = self._socket()
+            try:
+                sock.sendto(request(self.community, number, [oid], BULK), self._peer)
+                end = time.monotonic() + TIMEOUT
+                while (left := end - time.monotonic()) > 0:
+                    sock.settimeout(left)
+                    try:
+                        data, sender = sock.recvfrom(65535)
+                    except TimeoutError:
+                        self._reset_socket()
+                        break
+                    if sender == self._peer and (got := response(data, number)) is not None:
+                        return got
+            except OSError:
+                self._reset_socket()
         raise ConnectionError("no SNMP answer (address, community, or the switch's SNMP access list)")
 
     def walk(self, column, cut=False):
         """{index: value} of one table column; {} when the switch does not have it. More than MAX_ROWS rows, or no end in
         time, are an error, or with `cut` the end of it: the rows read until then are returned."""
         out, at, end = {}, column, (self.end or time.monotonic() + READ_TIME) - (READ_TIME / 2 if cut else 0)
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect(self.address)   # answers from any other address are dropped by the kernel
-            while True:
-                if time.monotonic() > end:
-                    if cut:
-                        self.late = True
-                        return out
-                    raise TimeoutError(f"the switch's tables take longer than {READ_TIME} s")
-                got = self._ask(sock, at)
-                if not got:
-                    raise SnmpError(f"{column}: an answer with nothing in it")
-                for oid, v in got:
-                    if v is None or not oid.startswith(column + ".") or oid[len(column) + 1:] in out:
-                        return out
-                    out[oid[len(column) + 1:]] = v
-                    at = oid
-                if len(out) > MAX_ROWS:
-                    if cut:
-                        return out
-                    raise SnmpError(f"{column} has more than {MAX_ROWS} rows")
+        while True:
+            if time.monotonic() > end:
+                if cut:
+                    self.late = True
+                    return out
+                raise TimeoutError(f"the switch's tables take longer than {READ_TIME} s")
+            got = self._ask(at)
+            if not got:
+                raise SnmpError(f"{column}: an answer with nothing in it")
+            for oid, v in got:
+                if v is None or not oid.startswith(column + ".") or oid[len(column) + 1:] in out:
+                    return out
+                out[oid[len(column) + 1:]] = v
+                at = oid
+            if len(out) > MAX_ROWS:
+                if cut:
+                    return out
+                raise SnmpError(f"{column} has more than {MAX_ROWS} rows")
 
 
 def in_time(read):
@@ -251,6 +274,12 @@ def label(raw):
 def ports_in(bitmap):
     """The bridge port numbers set in a PortList: the first bit is port 1."""
     return {i * 8 + bit + 1 for i, byte in enumerate(bitmap or b"") for bit in range(8) if byte & 0x80 >> bit}
+
+
+def has_port(bitmap, port):
+    """Whether a PortList has the bit of one bridge port."""
+    at, bit = divmod(port - 1, 8)
+    return port > 0 and at < len(bitmap or b"") and bool(bitmap[at] & 0x80 >> bit)
 
 
 def mac(numbers):
@@ -307,25 +336,30 @@ def poe_rows(tables, ports, base, entities):
     return found
 
 
-def vlans_of(tables, base):
-    """({bridge port: {VLAN ids}}, {bridge port: {VLAN ids sent untagged}}, all VLAN ids), from the static VLAN table,
-    or the current one where a switch has no static table."""
+def vlans_of(tables, ports, end=None):
+    """({bridge port: {VLAN ids}}, {bridge port: {VLAN ids sent untagged}}, all VLAN ids) for the bridge ports `ports`, from the
+    static VLAN table, or the current one where a switch has no static table. The switch says how long a port list is and how
+    many there are: only the bits of `ports` are looked at, and after `end` (time.monotonic()) it is a TimeoutError."""
     egress, untagged = tables["egress"], tables["untagged"]
     if not egress:   # indexed by a time filter and the VLAN id
         egress = {k.rpartition(".")[2]: v for k, v in tables["egress_now"].items()}
         untagged = {k.rpartition(".")[2]: v for k, v in tables["untagged_now"].items()}
-    member, plain = {p: set() for p in base}, {p: set() for p in base}
+    member, plain = {p: set() for p in ports}, {p: set() for p in ports}
     for vid, bitmap in egress.items():
-        for p in ports_in(bitmap) & set(base):
-            member[p].add(int(vid))
-        for p in ports_in(bitmap) & ports_in(untagged.get(vid)) & set(base):
-            plain[p].add(int(vid))
+        if end and time.monotonic() > end:
+            raise TimeoutError(f"the switch's tables take longer than {READ_TIME} s")
+        for p in ports:
+            if has_port(bitmap, p):
+                member[p].add(int(vid))
+                if has_port(untagged.get(vid), p):
+                    plain[p].add(int(vid))
     return member, plain, {int(v) for v in egress}
 
 
 def allowed_on(bitmaps):
-    """The VLAN ids a trunk allows, from the TRUNK_VLANS columns: in each the first bit is VLAN 0, 1024, 2048 or 3072."""
-    return {n * 1024 + bit - 1 for n, bitmap in enumerate(bitmaps) for bit in ports_in(bitmap)} & set(range(1, 4095))
+    """The VLAN ids a trunk allows, from the TRUNK_VLANS columns: in each the first bit is VLAN 0, 1024, 2048 or 3072, and what a
+    switch sends after its 1024 bits is not looked at."""
+    return {n * 1024 + bit - 1 for n, bitmap in enumerate(bitmaps) for bit in ports_in((bitmap or b"")[:128])} & set(range(1, 4095))
 
 
 def every_vlan(allowed, vlans):
@@ -359,8 +393,8 @@ class SnmpBackend(PolledBackend):
             return {}
         try:
             found = self.client.walk(column)
-        except ConnectionError as exc:
-            if column in self._answered or isinstance(exc, ConnectionRefusedError):     # refused: nothing listens there at all
+        except ConnectionError:
+            if column in self._answered:
                 raise
             if column not in self._silent:
                 log.info("snmp: %s does not answer for the table %s; going on without it", self.host, column)
@@ -487,6 +521,11 @@ class SnmpBackend(PolledBackend):
     def _read_poe(self, base):
         cisco = self._is_cisco()
         tables = {k: self._extra(oid) if cisco or not oid.startswith(CISCO) else {} for k, oid in POE_COLUMNS.items()}
+        if not tables["drawn"]:
+            sys_oid = self._extra("1.3.6.1.2.1.1.2").get("0")
+            if isinstance(sys_oid, bytes) and sys_oid and text_oid(sys_oid) == ARUBA1930_OID:
+                tables["drawn"] = self._extra(f"{ARUBA_PSE}.5")
+                tables["max"] = self._extra(f"{ARUBA_PSE}.6")
         keys = {**tables["admin"], **tables["enable"]}
         entities = {}
         if any(tables["entity"].values()):
@@ -654,7 +693,7 @@ class SnmpBackend(PolledBackend):
                   "untagged_now": f"{D1Q}.2.1.5"}
         tables = {k: self.client.walk(oid) for k, oid in tables.items()}
         pvid, port_of = self.client.walk(f"{D1Q}.5.1.1"), {i: p for p, i in base.items()}
-        member, plain, vlans = vlans_of(tables, base)
+        member, plain, vlans = vlans_of(tables, [port_of[i] for i in self.ports if i in port_of], self.client.end)
         if not vlans or not pvid:
             if not self._is_cisco():
                 raise NoVlans("the switch does not report its VLANs (Q-BRIDGE-MIB), so they are not compared")

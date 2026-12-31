@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tests.util import fixture
+from tests.util import every_port, fixture
 import cisco
 import cisco_drift as drift
 import cisco_mgmt
@@ -55,6 +55,18 @@ class FindTest(unittest.TestCase):
         self.assertEqual((m.kind, m.keep_open), ("unknown", ("198.51.100.12",)))
         self.assertFalse(m.routing_ok)
         self.assertEqual(cisco_mgmt.find(OOB, "switch.invalid", resolved=()).kind, "unknown")
+
+    def test_only_a_port_outside_the_port_map_is_out_of_band(self):
+        # Anything else in a VRF is reached through the front ports like any other, whatever its routing table.
+        for name in ("Vlan10", PORTS[1], f"{PORTS[1]}.10", "Loopback0", "Port-channel1"):
+            running = OOB + f"interface {name}\n vrf forwarding MGMT\n ip address 198.18.13.5 255.255.255.0\n"
+            m = cisco_mgmt.find(running, "198.18.13.5", PORTS)
+            self.assertEqual((m.kind, m.interface, m.vrf, m.keep_open), ("inband", name, "MGMT", ("198.18.13.5",)))
+            self.assertIn(f"managed in band ({name}, vrf MGMT)", m.describe("198.18.13.5"))
+            self.assertTrue(m.routing_ok)        # the VRF has its own routes: `ip routing` does not touch them
+            self.assertEqual(cisco_mgmt.find(running, "203.0.113.9", PORTS).keep_open, ("198.51.100.12", "198.18.13.5"))
+        self.assertEqual(cisco_mgmt.find(OOB, "192.0.2.12", PORTS).kind, "oob")
+        self.assertEqual(cisco_mgmt.find(OOB.replace("0/0", "0/0.5"), "192.0.2.12", PORTS).kind, "oob")
 
     def test_hand_made(self):
         running = fixture("running_l3acl_12xs.txt")
@@ -157,8 +169,8 @@ class BackendTest(unittest.TestCase):
 
 
 UP = "TenGigabitEthernet2/1/2"
-SITE = "\n".join(["switch.vlan.1.id=1", "switch.vlan.1.mode=untagged", "switch.vlan.2.id=3913", "switch.vlan.2.mode=tagged",
-                  "switch.vlan.3.id=30", "switch.vlan.3.mode=tagged", "switch.stp.status=enabled"])
+SITE = every_port(len(PORTS)) + "\n".join(["switch.vlan.1.id=1", "switch.vlan.1.mode=untagged", "switch.vlan.2.id=3913", "switch.vlan.2.mode=tagged",
+                                              "switch.vlan.3.id=30", "switch.vlan.3.mode=tagged", "switch.stp.status=enabled"])
 TRUNK = ["switchport mode trunk", "switchport nonegotiate", "switchport trunk allowed vlan 1,30,3913"]
 # What UniFi may set on port 2, and a word of the reason.
 CUTS = {"switch.port.2.status=disabled": "disabled", "switch.port.2.stp.bpdu_guard=enabled": "BPDU guard",
@@ -174,9 +186,9 @@ HARMLESS = ("switch.port.2.name=to the core", "switch.vlan.3.port.2.mode=exclude
             "switch.port.1.status=disabled", "switch.port.1.stp.bpdu_guard=enabled")
 
 
-def in_band(*lines, svi="Vlan3913", more=""):
+def in_band(*lines, svi="Vlan3913", more="", vrf=""):
     """A switch managed through an SVI over its second port, a trunk with `lines` on it."""
-    return (f"interface {svi}\n ip address 198.18.13.5 255.255.255.0\ninterface {PORTS[0]}\n" + "".join(f" {l}\n" for l in TRUNK)
+    return (f"interface {svi}\n{vrf} ip address 198.18.13.5 255.255.255.0\ninterface {PORTS[0]}\n" + "".join(f" {l}\n" for l in TRUNK)
             + f"interface {UP}\n" + "".join(f" {l}\n" for l in (*TRUNK, *lines)) + more)
 
 
@@ -192,6 +204,15 @@ class UplinkTest(unittest.TestCase):
                 no = refused(cfg, in_band(), host=host)
                 self.assertEqual(len(no), 1, (cfg, no))
                 self.assertTrue(no[0].startswith("port 2 is the uplink and would ") and word in no[0], no)
+
+    def test_an_svi_in_a_vrf_is_guarded_as_well(self):
+        running = in_band(vrf=" vrf forwarding MGMT\n")
+        for cfg, word in CUTS.items():
+            no = refused(cfg, running)
+            self.assertTrue(len(no) == 1 and word in no[0], (cfg, no))
+        acl = "switch.acl.ip.1.action=deny\nswitch.acl.ip.1.type=ip\nswitch.acl.ip.1.src.ip=any\nswitch.acl.ip.1.dst.ip=198.18.13.0/24"
+        desired, _ = cisco.render(cisco.parse_cfg(f"{SITE}\n{acl}"), PORTS, keep_open=cisco_mgmt.find(running, "198.18.13.5").keep_open)
+        self.assertEqual(desired["acl"][1], " permit tcp any host 198.18.13.5 eq 22")
 
     def test_a_forced_speed_is_refused(self):
         ports = cisco.expand_ports("Gi1/0/1-2")
@@ -231,6 +252,21 @@ class UplinkTest(unittest.TestCase):
         for cfg in CUTS:                                    # lost in a restart: the agent had set it, and got on
             record, _ = cisco.render(cisco.parse_cfg(f"{SITE}\n{cfg}"), PORTS, uplink=2)
             self.assertEqual(refused(cfg, in_band(), record), [], cfg)
+
+    def test_a_record_that_does_not_say_the_same_is_no_excuse(self):
+        running = in_band().replace("".join(f" {l}\n" for l in TRUNK), " switchport mode access\n switchport access vlan 3913\n")
+
+        def record(cfg):
+            return cisco.render(cisco.parse_cfg(f"{SITE}\n{cfg}"), PORTS, uplink=2)[0]
+        # UniFi had no untagged VLAN for the port, so the agent left its VLANs as they were: the record names none.
+        none = record("switch.vlan.1.port.2.mode=exclude")
+        self.assertFalse([l for l in none[UP] if "vlan" in l or "mode" in l])
+        self.assertIn("untagged VLAN from 3913 to 1", refused("", running, none)[0])
+        # What such a record does name is still not refused.
+        guard = none | {UP: none[UP] + ["spanning-tree bpduguard enable"]}
+        self.assertEqual(refused("switch.port.2.stp.bpdu_guard=enabled", running, guard), refused("", running, none))
+        # The agent had set VLAN 1 untagged with 3913 tagged; now 3913 goes from the port altogether.
+        self.assertIn("untagged VLAN from 3913 to 1", refused("switch.vlan.2.port.2.mode=exclude", running, record(""))[0])
 
     def test_a_lower_limit_is_refused_and_a_removed_one_is_not(self):
         policy = "policy-map unifi-egress-port2\n class class-default\n  shape average 5000000\n"
@@ -288,6 +324,17 @@ class UplinkBackendTest(unittest.TestCase):
         b, sent = self.live(in_band(), cisco.render(cisco.parse_cfg(cfg), PORTS, uplink=2)[0])
         self.assertTrue(b.apply(cfg))
         self.assertIn(" spanning-tree bpduguard enable", sent)
+
+    def test_after_a_config_without_an_untagged_vlan_for_the_uplink(self):
+        running = in_band().replace("".join(f" {l}\n" for l in TRUNK), " switchport mode access\n switchport access vlan 3913\n")
+        b, sent = self.live(running)
+        self.assertTrue(b.apply(f"{SITE}\nswitch.vlan.1.port.2.mode=exclude\nswitch.port.1.name=door"))
+        self.assertIn(" description door", sent)
+        del sent[:]
+        with self.assertLogs("dragoman.cisco", logging.INFO) as logs:
+            self.assertIs(b.apply(f"{SITE}\nswitch.port.1.name=door"), False)
+        self.assertIn("NOT SENT to 198.18.13.5: port 2 is the uplink and would change its untagged VLAN from 3913 to 1", "\n".join(logs.output))
+        self.assertEqual(sent, [])
 
     def test_the_other_ports_of_the_uplinks_aggregation(self):
         lag = "".join(f"switch.port.{i}.opmode=aggregate\nswitch.port.{i}.lag=1\n" for i in (1, 2))

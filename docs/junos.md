@@ -113,6 +113,20 @@ MAC (`get-lldp-local-info`, `show lldp local-information`) and reports it as `se
 once, on its parent's port. Without it the switch was drawn under the right parent but on no port. It needs LLDP on the switch;
 a view-only login may read it.
 
+The spanning tree's root and the switch's own bridge priority are read with `get-stp-bridge-information` (`show spanning-tree
+bridge`). The controller then shows the real root, and a Juniper only when it is the root, with the agent's MAC. Before, every
+Juniper showed as a root at priority 32768, whatever its tree said. Without spanning tree nothing is reported; a view-only login
+may read it.
+
+The brief neighbour list (`get-lldp-neighbors-information`, `show lldp neighbors`) has no port ID for a neighbour that also
+sends a port description, so a UniFi neighbour showed its port's name instead of `Port 25`. For those neighbours the agent
+asks that interface (`get-lldp-interface-neighbors`, `show lldp neighbors interface`): one RPC for the interface, however many
+neighbours it has, when one first shows and then every ten minutes. If that fails, the port ID it had stays. Neighbours that
+the brief list gives a port ID for cost nothing more.
+
+One read of the switch, with its login and all these RPCs, has four minutes. A switch that takes longer counts as not
+answering: the last port table is reported, and the next read starts again.
+
 ## Identity pinning
 
 The switch's SSH host key is pinned on the first connection, and a different one is refused before the password is sent.
@@ -130,7 +144,8 @@ and spanning tree blocking one side of a loop; BPDU guard set, reported on that 
 
 On two physical EX2300-C-12P, Junos 18.2R3-S2.9 and 20.4R3-S2.6, in dry run (`JUNOS_APPLY=0`) with a view-only login, through
 UniFi Network 11.2.51, each behind a UniFi switch: adoption; reading the ports (copper and SFP+), clients and LLDP neighbours;
-seeding the controller from the switch; and the switch drawn on its parent's port once `service_mac` was sent.
+seeding the controller from the switch; the switch drawn on its parent's port once `service_mac` was sent; and each UniFi
+neighbour's port ID (`Port N`) read from `get-lldp-interface-neighbors`.
 
 On a physical EX3400-24P, Junos 24.4R1-S3.6, with `JUNOS_READ_ONLY=1` and `JUNOS_POE=1`, through UniFi OS Server 6.0.24 with
 UniFi Network 11.1.65: PoE and watts per port; port speeds; and the members of link aggregations marked. The VLAN columns showed

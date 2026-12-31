@@ -122,7 +122,7 @@ at the top. These exist and need somebody with the hardware:
 - **Ubiquiti EdgeSwitch** (`docs/edgeswitch.md`): VLANs and most port settings work on one ES-16-XG. Reports from other models come first,
   then spanning tree, link aggregation and PoE (`EDGESWITCH_POE`).
 - **Dell N-Series** (`docs/dellos6.md`) has run on one N2048P, with changes on unused ports. Reports from other models come first, then link aggregation,
-  access lists and routing with real traffic.
+  spanning tree, access lists and routing with real traffic.
 - **RTLPlayground** (`docs/rtlplayground.md`): showing has run on three real switches, and changing on one, a GoodTop GT-ST018M: an unused
   port off and on, its untagged VLAN and a tagged one. Reports of PoE, port names and changes on other models come next.
 - **TP-Link Omada and Netgear** are shown read-only over SNMP (`docs/snmp.md`), so far on two Netgear GS348T. That model can be

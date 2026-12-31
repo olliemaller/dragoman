@@ -78,7 +78,8 @@ same port layout (`docs/testing.md`). The other settings are in `docs/deploy.md`
 what it would change and changes nothing. Set `1` once that is what you expect.
 
 After an adoption the controller's first config is held until it matches the switch, and with `CONTROLLER_URL` set the
-agent writes the switch's port settings into the controller so that it does (`docs/seed.md`).
+agent writes the switch's port settings into the controller so that it does (`docs/seed.md`). While it is held, Re-enable
+and a PoE power cycle from the controller are not done either.
 
 The port list takes a range on the last number of a name. The four lanes of a QSFP+ cage are `qsfpplus1-1-4`; one lane
 alone cannot be named, since `qsfpplus1-1` reads as a range. A name without a number is one interface, so renamed ports
@@ -124,7 +125,9 @@ so that the CPU is not busy without a break.
 Setting something back to its default in the controller undoes it on the switch. A mapped port is the controller's: VLANs
 it carried by hand are removed once the first config is through. Everything else stays: ports not mapped, the bridge's
 own membership of a VLAN, and any VLAN with a VLAN interface on the bridge keeps the bridge as a member, so
-management in a VLAN goes on working.
+management in a VLAN goes on working. An entry of the VLAN table that you disabled stays disabled and as it is. RouterOS takes no
+second entry for a VLAN beside a disabled one ("vlan already added", RouterOS 7.25.3), so when the controller wants such a VLAN on a port
+nothing is sent and the log names the VLAN: enable or remove the entry on the switch, or take the VLAN off the ports in the controller.
 
 VLAN filtering that is off holds the first push, because turning it on can cut off VLANs nobody told the bridge about.
 Turn it on yourself with the VLAN table filled in, or set `FIRST_PUSH=apply` and let the agent do it.
@@ -168,7 +171,9 @@ that goes so slowly that the last ten seconds would not be left to read it back:
 an aggregation is involved, undoing it builds the bonds and their bridge ports again as they were.
 
 A change is right only if the whole VLAN table is as written, ports outside `ROUTEROS_PORTS` included. While the entry is
-there, after a restart of the agent too, nothing is compared or reported as applied.
+there, after a restart of the agent too, nothing is compared or reported as applied. When the entry is gone before the agent
+has an answer to removing it, the agent reads the configuration once more and reports what the switch runs then: the change, or
+the settings from before.
 
 The rollback proves that the agent still reaches the switch, not that everything behind it still works.
 
@@ -185,8 +190,12 @@ What belongs to the bridge and not to a port is still changed: its priority, IGM
 turned on while a port is protected, because that changes what every port carries. A protected port changed by hand is not put back, and
 nothing else is sent until it is as the controller has it again.
 
-An entry of the VLAN table that names several VLANs (`vlan-ids=20,30`) is deleted and written again one VLAN at a time when a push changes one
-of them. A protected port in such an entry loses those VLANs for a moment. Give each VLAN an entry of its own to avoid that.
+RouterOS 7.17 and later takes no second entry for a VLAN. An entry of the VLAN table that names several VLANs (`vlan-ids=20,30`) is changed
+in place when a push changes all of them alike. When it changes only some, the largest group that still gets the same ports stays in the entry;
+the other VLANs are taken out of it and written again one at a time, and a port in those, a protected one too, loses them for a moment.
+A VLAN the switch itself may be reached in, which is one with a VLAN interface on the bridge or the bridge's pvid, is the one that stays, so
+management there is not cut off. When two such VLANs of one entry would have to part, nothing is sent and the log names the VLAN.
+Give each VLAN an entry of its own to avoid both. Taking VLANs out of an entry has run on a virtual switch (CHR 7.25.3), on no physical one.
 
 Run on a CHR (RouterOS 7.22.1), without UniFi: four configs that would change the protected port were refused with nothing sent, and another
 port was changed and put back. Also refused was a change of another port that would have taken a protected one out of its place in the VLAN table, in

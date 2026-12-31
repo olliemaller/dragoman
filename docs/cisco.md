@@ -135,8 +135,8 @@ its own snooping, IOS's default being on in every VLAN). The older features cann
 write the IOS default when the controller sends nothing (a port with no storm control gets none), so withholding
 them would not leave the switch alone. The settings check refuses any other name before the agent starts.
 
-Two claims also go by themselves: 802.1X without `CISCO_UPLINK` (802.1X), routing on a switch not managed out of
-band (Management, above).
+Two claims also go by themselves: 802.1X without `CISCO_UPLINK` (802.1X), routing on a switch managed through its
+global routing table (Management, above).
 
 Not saved by default: saving is the operator's decision. With `CISCO_SAVE=1` the agent runs `write memory` after
 every push IOS took without an error, never after a partial one. Unsaved, a reboot returns the switch to its
@@ -156,25 +156,28 @@ switches.
 `agent/cisco_mgmt.py`. What the agent may write depends on how it reaches the switch, so it reads that from the
 running config before its first push and again with every later read (logged once as `management: ...`):
 
-- **Out of band** (`CISCO_HOST` is the address of an interface in a VRF: GigabitEthernet0/0 in Mgmt-vrf, as
-  `cisco/base-config.txt` sets it). Gi0/0 is never in the port map, and nothing the agent writes (front ports,
+- **Out of band** (`CISCO_HOST` is the address of a routed port in a VRF that is not in the port map:
+  GigabitEthernet0/0 in Mgmt-vrf, as `cisco/base-config.txt` sets it). Nothing the agent writes (front ports,
   VLANs, SVIs, the global routing table, port ACLs) is on that path. This is the setup to use: every feature is
   claimed.
-- **In band** (`CISCO_HOST` is an address in the global routing table, an SVI or a routed port), or **unknown**
+- **In band** (`CISCO_HOST` is any other address of the switch: an SVI, a mapped port, a loopback or a channel, in the
+  global routing table or in a VRF; an SVI in a management VRF is reached through the front ports like any other), or **unknown**
   (the address is on no interface: NAT, or a name that does not resolve). Then:
-  - layer 3 routing is neither claimed nor translated (it is treated as withheld, below): `ip routing` makes IOS
-    ignore `ip default-gateway`, often the switch's only way back to an agent on another subnet, and the transit's
-    default route only works once the operator carries VLAN 4040 on the uplink. The claim goes when the agent
-    finds this, with a warning, and the controller stops offering routing for the device;
+  - layer 3 routing is neither claimed nor translated (it is treated as withheld, below), unless the address is in a
+    VRF: `ip routing` makes IOS ignore `ip default-gateway`, often the switch's only way back to an agent on another
+    subnet, and the transit's default route only works once the operator carries VLAN 4040 on the uplink. A VRF has
+    its own routes, which neither touches. The claim goes when the agent finds this, with a warning, and the
+    controller stops offering routing for the device;
   - `UNIFI-ACL` starts with `permit tcp any host <address> eq 22` and `eq 443` for the management address (unknown:
-    every global-table address of the switch), so no UniFi ACL rule can cut the agent off from SSH and RESTCONF;
+    every address of the switch that is not out of band), so no UniFi ACL rule can cut the agent off from SSH and RESTCONF;
   - with `CISCO_UPLINK` set, a config is **not sent** when it could cut the agent off at that port (or at a port UniFi
     aggregates with it): the port disabled, another untagged VLAN, the loss of the VLAN the switch has its address in,
     BPDU guard, spanning tree off, port isolation, port security, storm control, an egress limit, a forced speed, a
     mirror port, another link aggregation. As with the other backends nothing of that config is sent, the log says why
     (`translator: NOT SENT to ...`, again at each try and drift check), and the controller keeps the switch in
     Provisioning until the setting is changed in UniFi. What the switch already runs is not refused, nor what the
-    applied record says the agent set there earlier, so to have such a setting, type it on the switch. A setting that
+    applied record says the agent set there earlier (after a config with no untagged VLAN for the port it names no
+    VLANs), so to have such a setting, type it on the switch. A setting that
     goes is never refused. Without `CISCO_UPLINK` the agent does not know which port to guard, and warns about it in the log when changes are on.
 - **Whatever the setup**, an SVI the switch has and the applied record does not say the agent made (a management
   SVI, anything typed by hand) is never rewritten or removed: a network UniFi routes on that VLAN is logged and not
@@ -188,7 +191,7 @@ band and unknown: no routing, the ACL keeping `CISCO_HOST` open; nothing is push
 anyway.
 
 Read at start on both test Catalysts (December 2026): `management: ... is managed out of band
-(GigabitEthernet0/0, vrf Mgmt-vrf)`.
+(GigabitEthernet0/0, vrf Mgmt-vrf)`. An in-band address in a VRF has run on no switch.
 
 ## Aggregation and mirroring
 
@@ -595,13 +598,13 @@ Decisions:
 - **Only what the agent made is removed.** `ip routing`, routes, excluded addresses, pools, SVIs and access lists
   that the applied record holds and the controller no longer wants are removed (`no ...`); the same lines made by
   hand are not. An SVI or `ip routing` the switch already had is not taken over in the first place (Management,
-  above), and routing is translated only on a switch managed out of band. The order: access lists exist before an interface names them; routes and pools follow the SVIs;
+  above), and routing is translated only on a switch managed out of band or through an address in a VRF. The order: access lists exist before an interface names them; routes and pools follow the SVIs;
   removed routes go before their SVI, `no ip routing` after the last SVI, a removed access list after the
   interfaces stopped naming it (`cisco_objects.py`, `commands()`).
 - **VLAN 1 is never routed by the agent**: its SVI is the Catalyst's own in-band address in the base config, and
   UniFi keeps its default network on the gateway. VLANs 1002-1005 are IOS's.
 - **The default route** via the transit goes into the global table. The agent's own management is in Mgmt-vrf on
-  Gi0/0 and is not affected (on any other setup the agent does not route; Management, above). IOS installs the route only while `Vlan4040` is up, i.e. while a port carrying VLAN
+  Gi0/0 and is not affected (managed through the global table the agent does not route; Management, above). IOS installs the route only while `Vlan4040` is up, i.e. while a port carrying VLAN
   4040 has a link: until the operator allows VLAN 4040 on the uplink (UniFi leaves that to them), the switch routes
   between its networks and has no way out, as a real UniFi switch in that state.
 - **Isolate Network** keeps the network from the other networks this switch routes, both ways (the outbound list
@@ -931,9 +934,12 @@ before authentication: "Host key is not trusted"); `CISCO_REPIN=1` re-pinned bot
   not drift; a hand-made `shutdown` is, since the agent writes `no shutdown` on every port UniFi has enabled.
 - **No loops.** If a block shows the same difference again right after a clean re-push, IOS writes that line
   differently from the agent, or keeps refusing it. The block is logged once and left alone until its desired
-  lines change. If IOS refused a line that keeps something out (802.1X, port security, isolation, BPDU guard, a disabled
-  port, a port's access list), the block is not sent again either, but the config does not count as applied:
+  lines change. If IOS refused a line that keeps something out (802.1X, DHCP snooping, port security, isolation, BPDU guard,
+  a disabled port, a port's access list), the block is not sent again either, but the config does not count as applied:
   the log says so, the controller keeps the switch in Provisioning, and the port table shows the port as it is, open.
+  The same holds while DHCP snooping cannot start because IOS refuses a line of the port it trusts.
+  A refused storm-control line does not hold the config back: it limits a rate and shuts nobody out. The log
+  names the line once, and UniFi shows the limit as set.
 
 Proven on the 3850-12XS with the agent code run from a scratch copy against the switch and its controller
 config: with no drift, a check took 0.9 s. A hand change (one port made an access port in VLAN 30 with a
@@ -971,6 +977,7 @@ C3850-NM-2-10G uplink module only slots 3 and 4 are 10G (`Te1/1/3`, `Te1/1/4`); 
 - **PoE is left alone.** On a 48PS, 48PD, 48FS and the like the ports keep powering what they power, but UniFi shows no PoE and cannot switch it off.
 - **Multigigabit ports** (12X48 and 48FQM models) are named `Te1/0/N` and are reported as SFP+ cages, which they are not.
 - In a stack, `Gi2/0/1` and so on belong to the second switch. UniFi's 48-port model has 52 ports, so map one switch's.
+  A port beyond those of the model is left as it is on the switch, and the log says so.
 - `US48PRO2` (USW Pro 48) has the same 48 ports and four cages. It is not in the list of models tried with a controller in `docs/testing.md`; an SNMP user runs it (issue #139).
 
 ## Results

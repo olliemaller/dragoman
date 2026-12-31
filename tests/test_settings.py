@@ -3,8 +3,10 @@
 import importlib
 import io
 import json
+import logging
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -106,7 +108,7 @@ class Withholding(unittest.TestCase):
     CLASSES = {"routeros": "RouterOSBackend", "swos": "SwosBackend", "swos_full": "SwosFullBackend", "tplink": "TplinkBackend", "zyxel": "ZyxelBackend", "netgear_web": "NetgearWebBackend", "horaco": "HoracoBackend",
                "rtlplayground": "RtlPlaygroundBackend", "junos": "JunosBackend", "fastiron": "FastIronBackend", "dellos6": "DellOs6Backend",
                "edgeswitch": "EdgeSwitchBackend", "sg350": "SG350Backend", "snmp": "SnmpBackend", "gs348t": "GS348TBackend",
-               "catalyst": "CatalystBackend", "sg200": "SG200Backend", "linuxbridge": "LinuxBridgeBackend"}
+               "catalyst": "CatalystBackend", "aruba1930": "Aruba1930Backend", "sg200": "SG200Backend", "linuxbridge": "LinuxBridgeBackend"}
 
     def test_the_check_allows_what_each_backend_can_withhold(self):
         for name, cls in self.CLASSES.items():
@@ -144,7 +146,7 @@ class DocsMatchCode(unittest.TestCase):
         self.assertEqual(block, settings.markdown_table(), "run python3 tools/env-table.py")
 
     def test_docs_name_only_real_settings(self):
-        pattern = re.compile(r"`((?:FAKE|CISCO|ROUTEROS|HORACO|RTLP|JUNOS|FASTIRON|EDGESWITCH|DELLOS6|SG200|SG350|SNMP|MOBILITYEXPRESS|LINUXBRIDGE|CONTROLLER|HEARTBEAT)_[A-Z0-9_]+)")
+        pattern = re.compile(r"`((?:FAKE|CISCO|ROUTEROS|HORACO|RTLP|JUNOS|FASTIRON|EDGESWITCH|DELLOS6|SG200|SG350|SNMP|ARUBA1930|MOBILITYEXPRESS|LINUXBRIDGE|CONTROLLER|HEARTBEAT)_[A-Z0-9_]+)")
         paths = [os.path.join(DOCS, fn) for fn in os.listdir(DOCS) if fn.endswith(".md")]
         paths.append(os.path.join(tests.util.ROOT, "README.md"))
         for path in paths:
@@ -318,6 +320,15 @@ class CheckOrExit(unittest.TestCase):
             self.assertEqual(os.listdir(os.path.join(tmp, "new")), [])
         self.assertEqual(out.getvalue(), "")
 
+    def test_a_state_dir_it_makes_is_the_owners_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.umask(0o022)
+            try:
+                self.assertIsNone(settings.check_state_dir(os.path.join(tmp, "new", "state")))
+            finally:
+                os.umask(old)
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(tmp, "new", "state")).st_mode), 0o700)
+
     @unittest.skipIf(os.getuid() == 0, "root writes anywhere")
     def test_an_unwritable_state_dir_stops_the_start(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -402,6 +413,55 @@ class Image(unittest.TestCase):
         for name, _ in pins:
             block = text.split(f"{name}==", 1)[1].split("\n#", 1)[0]
             self.assertIn("--hash=sha256:", block, name)
+
+
+class LogLines(unittest.TestCase):
+    """What a switch says goes into the log as it came: the handlers' filter keeps each record on one line."""
+    FORGED = "2026-12-30 03:00:00,000 translator: applied to 192.0.2.9, read back over a new connection"
+
+    def lines(self, log):
+        out = io.StringIO()
+        handler = logging.StreamHandler(out)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+        handler.addFilter(dragoman.OneLine())
+        logger = logging.getLogger("dragoman.test-lines")
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+        self.addCleanup(logger.removeHandler, handler)
+        log(logger)
+        return out.getvalue().splitlines()
+
+    def test_a_model_name_with_a_line_break(self):
+        lines = self.lines(lambda log: log.warning("zyxel: 192.0.2.9 is a %s, firmware %s", "GS1200-8\n" + self.FORGED + "\n", "V2.00"))
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith("is a GS1200-8\\n" + self.FORGED + "\\n, firmware V2.00"), lines)
+
+    def test_an_error_text_with_a_line_break(self):
+        for text in ("HTTP 400 no such command\n" + self.FORGED, "syntax error\r\n" + self.FORGED, "x\x1b[2J\x00\u2028" + self.FORGED):
+            lines = self.lines(lambda log: log.info("routeros: read of %s failed (%s); reporting the last port table", "192.0.2.9", OSError(text)))
+            self.assertEqual(len(lines), 1, text)
+            self.assertFalse(any(not c.isprintable() for c in lines[0]))
+
+    def test_other_text_and_a_traceback_stay_as_they_are(self):
+        def log(logger):
+            logger.info("port %d is %s (%s)", 3, "Büro – Süd", "100 %")
+            try:
+                raise ValueError("x")
+            except ValueError:
+                logger.exception("inform: answer %r not handled", "noop")
+        lines = self.lines(log)
+        self.assertTrue(lines[0].endswith(" port 3 is Büro – Süd (100 %)"))
+        self.assertEqual((lines[2], lines[-1]), ("Traceback (most recent call last):", "ValueError: x"))
+
+    def test_the_agent_puts_it_on_its_handlers(self):
+        handler = logging.NullHandler()
+        root = mock.Mock(handlers=[handler])
+        with mock.patch.object(dragoman.logging, "basicConfig"), mock.patch.object(dragoman.logging, "getLogger", return_value=root), \
+                mock.patch.object(dragoman.os, "umask", side_effect=SystemExit):
+            self.assertRaises(SystemExit, dragoman.main)
+        self.assertTrue(any(isinstance(f, dragoman.OneLine) for f in handler.filters))
+
 
 
 if __name__ == "__main__":
