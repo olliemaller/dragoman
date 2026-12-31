@@ -220,6 +220,10 @@ class Dell6(unittest.TestCase):
                 self.assertEqual((self.port("Gi1/0/5")["name"], self.port("Gi1/0/6")["on"]), (name, False))
                 self.port("Gi1/0/6")["on"] = True
                 self.sw.typed.clear()
+                with self.assertLogs("dragoman", "INFO") as logs:
+                    self.backend().apply(config({5: {"name": name}}))
+                self.assertNotIn("description is NOT changed", "\n".join(logs.output))
+                self.assertEqual(self.port("Gi1/0/5")["name"], name)
 
     def test_a_save_that_fails_is_not_called_saved(self):
         b = self.ready()

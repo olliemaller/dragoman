@@ -657,7 +657,8 @@ class DellOs6Backend(CliWriteBackend):
             if s and i not in self._silent:
                 name, has = re.sub(r"[!|]", "", p.name or "")[:NAME_MAX].strip(), portcfg.clean_name(s.name)
                 if s.name and name and name != has and not Writer.allowed.fullmatch(f'description "{s.name}"'):
-                    notes.append(f"port {i}: its description is NOT changed, as the agent could not type the old one back: change it on the switch")
+                    if p.name != s.name:
+                        notes.append(f"port {i}: its description is NOT changed, as the agent could not type the old one back: change it on the switch")
                     name = has
                 p = p._replace(name=name if name and (i, name) not in self._cut_names else has,
                                lag=int(channel[p.lag][2:]) if p.lag in channel else NO_CHANNEL + p.lag if p.lag else None,
