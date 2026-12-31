@@ -11,37 +11,36 @@ patched driver or extra packages ([`switch.md`](switch.md#which-features)).
 
 ## Switches with a command line or an API
 
-| | OpenWrt | Catalyst | RouterOS | Juniper | EdgeSwitch | ICX | SG350 |
-|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
-| VLANs, tagged and untagged | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Port on or off | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Port names | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Port speed | ✅ | ✅ | – | – | ✅ | – | – |
-| Spanning tree | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Edge ports, BPDU guard | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ |
-| Loop protection | ✅ | ✅ | ✅ | – | – | ✅ | – |
-| Link aggregation (LACP) | opt-in | ✅ | ✅ | – | ✅ | – | – |
-| IGMP snooping | ✅ | ✅ | ✅ | – | ✅ | ✅ | – |
-| Port isolation | ✅ | ✅ | – | – | ✅ | ✅ | ✅ |
-| Port mirroring | ✅ | ✅ | – | – | – | – | – |
-| Storm control | ✅ | ✅ | – | – | ✅ | – | – |
-| Egress rate limits | ✅ | ✅ | – | – | ✅ | – | – |
-| Jumbo frames | ✅ | ✅ | – | – | – | – | – |
-| DHCP snooping | ✅ | ✅ | – | – | – | – | – |
-| Port security | ✅ | ✅ | – | – | – | – | – |
-| Blocked clients | ✅ | ✅ | – | – | – | – | – |
-| 802.1X with RADIUS | ✅ | ✅ | – | – | – | – | – |
-| Voice VLAN (LLDP-MED) | ✅ | ✅ | – | – | – | – | – |
-| ACL rules by IP address | ✅ | ✅ | – | – | – | – | – |
-| ACL rules by MAC address | ✅ | – | – | – | – | – | – |
-| Routing, static routes, DHCP server | opt-in | ✅ | – | – | – | – | – |
-| QoS profiles | opt-in | – | – | – | – | – | – |
-| PoE | untested | – | untested | – | untested | untested | – |
-| Reset port counters | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Restart the switch | opt-in | opt-in | opt-in | opt-in | opt-in | – | – |
+| | OpenWrt | Catalyst | RouterOS | Juniper | EdgeSwitch | Dell | ICX | SG350 |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| VLANs, tagged and untagged | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Port on or off | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Port names | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Port speed | ✅ | ✅ | – | – | ✅ | ✅ | – | – |
+| Spanning tree | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Edge ports, BPDU guard | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ |
+| Loop protection | ✅ | ✅ | ✅ | – | – | ✅ | ✅ | – |
+| Link aggregation (LACP) | opt-in | ✅ | ✅ | – | ✅ | ✅ | – | – |
+| IGMP snooping | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ | – |
+| Port isolation | ✅ | ✅ | – | – | ✅ | ✅ | ✅ | ✅ |
+| Port mirroring | ✅ | ✅ | – | – | – | ✅ | – | – |
+| Storm control | ✅ | ✅ | – | – | ✅ | ✅ | – | – |
+| Egress rate limits | ✅ | ✅ | – | – | ✅ | ✅ | – | – |
+| Jumbo frames | ✅ | ✅ | – | – | – | ✅ | – | – |
+| DHCP snooping | ✅ | ✅ | – | – | – | ✅ | – | – |
+| Port security | ✅ | ✅ | – | – | – | ✅ | – | – |
+| Blocked clients | ✅ | ✅ | – | – | – | ✅ | – | – |
+| 802.1X with RADIUS | ✅ | ✅ | – | – | – | ✅ | – | – |
+| Voice VLAN (LLDP-MED) | ✅ | ✅ | – | – | – | ✅ | – | – |
+| ACL rules by IP address | ✅ | ✅ | – | – | – | ✅ | – | – |
+| ACL rules by MAC address | ✅ | – | – | – | – | ✅ | – | – |
+| Routing, static routes, DHCP server | opt-in | ✅ | – | – | – | ✅ | – | – |
+| QoS profiles | opt-in | – | – | – | – | ✅ | – | – |
+| PoE | untested | – | untested | – | untested | opt-in | untested | – |
+| Reset port counters | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Restart the switch | opt-in | opt-in | opt-in | opt-in | opt-in | opt-in | – | – |
 
 Catalyst is the 3850 and 3650, with IOS XE.
-
 ## Switches with a web page or SNMP
 
 | | SwOS | SwOS Lite | TP-Link | Zyxel | Horaco | RTLPlayground | Netgear NSDP | Older Catalysts | GS348T |

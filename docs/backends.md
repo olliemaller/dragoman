@@ -23,6 +23,7 @@ These exist; each guide says what it has run on.
 | `junos` | Juniper EX and QFX | `junos.py` | `docs/junos.md` |
 | `fastiron` | Brocade and Ruckus ICX | `fastiron.py`, `fastiron_plan.py` | `docs/fastiron.md` |
 | `edgeswitch` | Ubiquiti EdgeSwitch | `edgeswitch.py`, `edgeswitch_plan.py` | `docs/edgeswitch.md` |
+| `dellos6` | Dell N-Series on DNOS 6 | `dellos6.py`, `dellos6_plan.py`, `dellos6_l3.py` | `docs/dellos6.md` |
 | `linuxbridge` | Linux bridge with physical Ethernet ports, read-only over SSH | `linuxbridge.py` | `docs/linuxbridge.md` |
 | `sg200` | Cisco SG200-08P and SG200-08, read-only | `sg200.py`, `sg200_web.py` | `docs/sg200.md` |
 | `sg350` | Cisco 350 and 550 series | `sg350.py`, `sg350_plan.py` | `docs/sg350.md` |
@@ -75,7 +76,7 @@ what it would send, also while the first config is held.
 Read port names through `portcfg.clean_name()`, or one with a sign the controller's name loses never matches.
 
 `clishell.CliBackend` (`agent/clishell.py`) adds a login over SSH for a switch with a command line: the prompt, paging, `enable`,
-and a list of the only commands that may be sent. ICX, EdgeSwitch and SG350 use it. A switch may be silent for a minute (three while it
+and a list of the only commands that may be sent. ICX, EdgeSwitch, Dell and SG350 use it. A switch may be silent for a minute (three while it
 saves), and a whole read, or all that one command of a change says, may take ten. `agent/cliwrite.py` adds the changing side for a switch
 that runs a command at once and forgets it at a restart until it is saved: a second list of commands, the journal, reading back,
 taking back and saving. Such a backend adds a planner: the states of its ports, and the commands from one to another.

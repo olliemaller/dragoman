@@ -34,7 +34,7 @@ MODELS = ((5, "USFXG", "USW-Flex-XG", 60736), (8, "USL8LP", "USW-Lite-8-PoE", 60
           (28, "USPH24P", "USW-Pro-HD-24-PoE", 60786), (32, "USAGGPRO", "USW-Pro-Aggregation", 60199),
           (52, "US48PRO2", "USW-Pro-48", 60264))
 # The backends that find their ports themselves, so that a reading says enough. RouterOS has more to find (below).
-READING = ("swos", "swos_full", "tplink", "zyxel", "netgear_web", "horaco", "rtlplayground", "fastiron", "edgeswitch", "sg350", "snmp")
+READING = ("swos", "swos_full", "tplink", "zyxel", "netgear_web", "horaco", "rtlplayground", "fastiron", "edgeswitch", "dellos6", "sg350", "snmp")
 SILENT = {errno.ECONNREFUSED, errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN, errno.ETIMEDOUT}
 # And those whose ports have to be named, but can be found (frontports.py): the setting with the list.
 LISTED = {"cisco": "CISCO_PORTS", "junos": "JUNOS_PORTS"}
